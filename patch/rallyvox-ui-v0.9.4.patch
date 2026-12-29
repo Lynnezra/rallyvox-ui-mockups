@@ -1,0 +1,1189 @@
+diff --git a/public/app.js b/public/app.js
+index bce6218..a3a39cd 100644
+--- a/public/app.js
++++ b/public/app.js
+@@ -1,7 +1,7 @@
+ import { storage as localStorage } from './i18n.js';
+ import { compareSpeakers, speakerRank, badgeGroupOf, canAssignAnyGroup, canManageQueue, canManageRoom, canOutrank, canRecordVoice, hasPerm } from './model.js';
+ import { canPlaceRoom, guildEntryUrl, holdsReception, maxRoomDepth, roomDepth, sortRooms } from './model.js';
+-import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canSeeCounts, canSeeTotal, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canShoutTo, canSpeakIn, guestCanTalk, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, rank, readHubGuilds, roles } from './model.js';
++import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canPeekRoom, canSeeCounts, canSeeTotal, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canShoutTo, canSpeakIn, guestCanTalk, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, rank, readHubGuilds, roles } from './model.js';
+ import { activeSeconds, canUseNameColor, hoursToNext, levelIcons, nameColors } from './model.js';
+ import { currentLanguage, escapeHtml as esc, trh as translateHtml, t, termFor, translatePage } from './i18n.js';
+ import { setupTerms, termPresets } from './i18n/html.js';
+@@ -14,6 +14,12 @@ import { initIntegrations } from './app/integrations.js';
+ import { initMobile } from './app/mobile.js';
+ 
+ const $ = selector => document.querySelector(selector);
++// 默认官方界面;在设置里选过「新版」的人才用新版
++const normalizeSkin = value => value === 'fleet' ? 'fleet' : 'default';
++const skinParam = new URLSearchParams(location.search).get('skin');
++if (skinParam === 'fleet' || skinParam === 'default') localStorage.setItem('rv-skin', skinParam);
++let skin = normalizeSkin(localStorage.getItem('rv-skin') || document.documentElement.dataset.skin);
++document.documentElement.dataset.skin = skin;
+ let lang = currentLanguage();
+ let state = { label: t(lang, 'guild.defaultName'), member: null };
+ const tr = (key, params) => t(lang, key, { term: termFor(lang, state.guild), ...params });
+@@ -184,6 +190,7 @@ function setScale(value, persist = true) {
+   settings.interfaceScale = scale;
+   document.documentElement.style.setProperty('--ui-scale', scale / 100);
+   $('#interface-scale').value = scale;
++  $('#font-toggle').setAttribute('aria-pressed', String(scale > 100));
+   if (persist) saveSettings();
+ }
+ setScale(settings.interfaceScale, false);
+@@ -620,7 +627,7 @@ function renderTree() {
+     // 未读里有 @我 或 @全体:徽标变红并带 @
+     const mention = summary.mentions;
+     const bold = Boolean(unread);
+-    const cls = `${selected === room.id ? 'selected' : ''} ${self?.room === room.id ? 'joined' : ''} ${bold ? 'unread' : ''}`;
++    const cls = `${selected === room.id ? 'selected' : ''} ${self?.room === room.id ? 'joined' : ''} ${bold ? 'unread' : ''}${sealed(room) ? ' sealed' : ''}`;
+     // 有子频道或有人的频道都能收起(收起时连同本频道的人一起);空频道只占位
+     const collapsible = kids.length > 0 || occupants.length > 0;
+     const toggle = collapsible ? `<span class="chevron ${open ? 'open' : ''}" data-toggle="${room.id}" title="${open ? tr('app.ui.collapse') : tr('app.ui.expand')}"></span>` : '<span class="chevron-space"></span>';
+@@ -638,7 +645,13 @@ function renderTree() {
+       ${toggle}${icon('speaker')}<span class="name truncate">${esc(room.name)}</span>${reception}${tag}${hidden}${lock}${listenMark}${unread ? `<span class="unread-count${mention ? ' mention' : ''}" title="${trh(mention ? 'app.unread.mention' : 'app.unread.count', { count: unread })}">${mention ? '@' + mention + ' · ' : ''}${unread}</span>` : ''}${count && showCounts ? `<span class="room-count">${count}</span>` : ''}</button>`;
+     const children = [{ key: `room:${room.id}`, html: link }];
+     // 手机上触屏不好双击:频道行右侧给一个「进语音」按钮(桌面端不显示,仍是双击进入)
+-    if (self && self.room !== room.id && canEnter(self, room, state.guild, rooms())) children.push({ key: `join:${room.id}`, html: `<button class="room-join m-only" type="button" data-join="${room.id}" aria-label="${trh('app.room.join', { room: room.name })}">${icon('head')}</button>` });
++    if (self && self.room !== room.id && canEnter(self, room, state.guild, rooms())) children.push({ key: `join:${room.id}`, html: `<button class="room-join m-only" type="button" data-join="${room.id}" aria-label="${trh('app.room.join', { room: room.name })}">${isFleet() ? `<span>${tr('app.fleet.enter')}</span>` : icon('head')}</button>` });
++    // 新版界面:有旁听权限的频道多一个「同时听」按钮,不用进去也能听
++    if (isFleet() && state.sfu && canPersonalListen(self, room, state.guild, rooms())) {
++      const on = Boolean(self.listening?.includes(room.id));
++      const tip = trh(on ? 'app.fleet.listenOff' : 'app.fleet.listenOn', { room: room.name });
++      children.push({ key: `listen:${room.id}`, html: `<button class="room-listen" type="button" data-listen="${room.id}" aria-pressed="${on}" title="${tip}" aria-label="${tip}">${icon('head')}</button>` });
++    }
+     // 收起时本频道的人与子频道一起隐藏
+     if (open) {
+       for (const member of occupants) {
+@@ -1023,6 +1036,67 @@ function renderSpeakers() {
+ $('#ducking-indicator').onclick = () => openUserSettings('audio');
+ new ResizeObserver(renderSpeakers).observe($('#speaking-list'));
+ 
++// ===== 新版界面(data-skin="fleet"):中间是正在看的频道里的队友,右边一栏放聊天 / 成员 / 日志。只读现有状态,不另建语音逻辑 =====
++const isFleet = () => skin === 'fleet';
++// 队友名字下面的一行小字:先说「为什么听不到」,再说他在做什么
++function fleetNote(member, room) {
++  const own = member.id === state.member?.id;
++  const volume = own ? 1 : voice.volumes.get(member.id) ?? 1;
++  if (volume === 0) return ['warn', tr('app.fleet.youMuted')];
++  if (member.talking) return ['on', talkLabel(member)];
++  if (isMutedIn(member, room, rooms())) return ['warn', tr('app.member.muted')];
++  if (own ? voice.deafened : member.deafened) return ['', tr('app.fleet.cantHear')];
++  if (own ? !voice.micActive : member.selfMuted) return ['', tr('app.fleet.micOffNote')];
++  return ['', volume === 1 ? '' : tr('app.fleet.volume', { value: Math.round(volume * 100) })];
++}
++function fleetTile(member, room) {
++  const [kind, note] = fleetNote(member, room);
++  const own = member.id === state.member?.id;
++  // 声音被我关掉的人不亮说话,免得看着在讲却听不到
++  if (!own && voice.volumes.get(member.id) === 0) member = { ...member, talking: null };
++  return `<button type="button" class="tile person ${talkClass(member)}${own ? ' self' : ''}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}" title="${esc(fullName(member))}"${canDragMember(member) ? ' draggable="true"' : ''}><span class="person-face">${avatar(member)}${voiceStateMark(member)}</span><span class="person-text"><span class="person-name">${nameHtml(member, 'who truncate', true, true)}${own ? `<small>${tr('app.fleet.me')}</small>` : ''}</span>${note ? `<small class="person-note truncate ${kind}">${esc(note)}</small>` : ''}</span>${tempTag(member)}${recordMark(member)}${roleIcon(member)}</button>`;
++}
++// 人多自动变紧凑;手动选过就按选的来
++const fleetTight = count => {
++  const saved = localStorage.getItem('rv-fleet-tight');
++  return saved === null ? count > 14 : saved === '1';
++};
++// 能听到我的人数(同频道、没有闭听);没有查看人数权限时不显示
++function fleetAudience(room) {
++  return room && canSeeCounts(state.member, state.guild) ? members().filter(member => member.room === room.id && member.id !== state.member.id && !member.deafened).length : null;
++}
++// 换了语音频道:给一个「回去」,点错了不用再找;原来在同时听的频道一并恢复
++function fleetMoved(from, to, listened) {
++  if (!isFleet() || !from || from === to || !roomFor(from)) return;
++  notify(tr('app.fleet.moved', { room: roomName(to) }), {
++    label: tr('app.fleet.goBack', { room: roomName(from) }),
++    run: async () => {
++      if (!await enterRoom(from, false)) return;
++      selectRoom(from);
++      render();
++      if (listened) api('/api/listen', { room: to, enabled: true }).catch(error => notify(error.message));
++    },
++  });
++}
++// 自由说话模式下闭着麦还在讲话:提醒一次(音量只在本机判断,不上传)。按键说话时按下发言键本来就会自动开麦,不需要提醒
++let mutedLoud = 0;
++let mutedHintAt = 0;
++voice.onMutedMeter = speaking => {
++  if (!isFleet() || settings.mode !== 'vad' || voice.deafened || !(away() ? state.voice?.roomId : state.member?.room)) return;
++  // 约 43 毫秒一次:累计讲了一秒多才提醒,咳一声不算
++  mutedLoud = speaking ? mutedLoud + 1 : Math.max(0, mutedLoud - 0.5);
++  if (mutedLoud < 28 || Date.now() - mutedHintAt < 30000) return;
++  mutedLoud = 0;
++  mutedHintAt = Date.now();
++  notify(tr('app.fleet.mutedHint'), { label: tr('app.voice.enableMic'), run: () => {
++    if (voice.mic?.readyState === 'live') voice.unmuteMic();
++    renderVoice();
++  } });
++};
++
++// 按频道规则不让我看里面有谁:服务端没下发,不能当成「没有人」
++const sealed = room => Boolean(state.member) && !canPeekRoom(state.member, room, state.guild, rooms());
++
+ // 语音相关:左下个人面板 + 频道舞台 + 底部按住说话栏
+ function renderVoice() {
+   renderConnection();
+@@ -1046,7 +1120,8 @@ function renderVoice() {
+   const currentRoom = awayVoice ? trh('app.voice.currentRoom', { room: `${awayVoice.guildName} \xB7 ${awayVoice.roomName}` }) : self?.room ? trh('app.voice.currentRoom', { room: roomName(self.room) }) : tr('app.voice.disconnected');
+   const joinHint = currentRoom + (occupants.length && canSeeCounts(self, state.guild) ? trh('app.voice.occupants', { count: occupants.length }) : '');
+   // 频道里的人只在左侧频道树列出(参考 YY,人多时不挤占公屏):桌面端舞台只放麦序面板与进入频道条;手机端没有常驻频道树,仍是单行横滑的成员条
+-  const stageRows = !isMobile() ? [] : occupants.map(member => ({ key: `tile:${member.id}`, html: `<button type="button" class="tile${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}" title="${esc(fullName(member))}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${voiceStateMark(member)}${nameHtml(member, 'who truncate', true, true)}${mutedMark(member, selectedRoom)}</button>` }));
++  const fleet = isFleet();
++  const stageRows = fleet ? occupants.map(member => ({ key: `tile:${member.id}`, html: fleetTile(member, selectedRoom) })) : !isMobile() ? [] : occupants.map(member => ({ key: `tile:${member.id}`, html: `<button type="button" class="tile${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}" title="${esc(fullName(member))}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${voiceStateMark(member)}${nameHtml(member, 'who truncate', true, true)}${mutedMark(member, selectedRoom)}</button>` }));
+   const queue = renderQueue(selectedRoom, joined);
+   if (queue) {
+     const tiles = stageRows.splice(0);
+@@ -1061,7 +1136,9 @@ function renderVoice() {
+     const label = voiceRoom ? tr('app.voice.switch') : manualJoin && connected ? trh('app.room.join', { room: selectedRoom.name }) : tr('app.voice.join');
+     stageRows.push({ key: 'join', html: `<div class="stage-empty"${manualJoin ? ' style="flex-basis:100%"' : ''}><span class="grow truncate" title="${joinHint}">${joinHint}</span><button class="button primary truncate" style="max-width:100%" type="button" data-action="connect" title="${label}">${label}</button></div>` });
+   }
++  if (fleet && !stageRows.some(row => row.key !== 'join')) stageRows.unshift({ key: 'nobody', html: `<p class="stage-nobody">${tr(!sealed(selectedRoom) ? 'app.fleet.nobody' : canEnter(self, selectedRoom, state.guild, rooms()) ? 'app.fleet.sealed' : 'app.fleet.sealedNoEntry')}</p>` });
+   const stage = $('#stage');
++  stage.classList.toggle('tight', fleet && fleetTight(occupants.length));
+   patchRows(stage, stageRows);
+   stage.toggleAttribute('hidden', !stageRows.length);
+   renderProfileVoice();
+@@ -1101,20 +1178,21 @@ function renderVoice() {
+   const badge = `<strong class="mode-tag voice-state ${statusKey}${outputOnly && micReady ? ' urgent' : ''}" role="status">${outputOnly ? trh('app.voice.stateDeafened') + ' · ' : ''}${trh('app.voice.' + statusKey)}</strong>`;
+   // 逐项按键值更新,不整块重画:耳机、麦克风右侧的音量滑块在拖动途中不会被重建
+   const part = (key, html) => ({ key, html });
++  const cap = key => (fleet ? `<span class="label">${tr(key)}</span>` : '');
+   const volume = name => part(`vol:${name}`, `<label class="sb-vol"><input class="bar-slider" type="range" min="0" max="${volumeMax[name]}" step="5" data-setting="${name}" aria-label="${tr(volumeLabel[name])}"></label>`);
+   const identity = self ? [
+     part('avatar', `<button class="sb-avatar" type="button" data-member="${self.id}" title="${esc(self.name)} · ${roleLabel(self.role)}">${avatar(self)}</button>`),
+-    part('deafen', `<button class="panel-btn ${voice.deafened ? 'off' : ''}" type="button" data-action="deafen" aria-pressed="${voice.deafened}" ${voiceRoom ? '' : 'disabled'} title="${deafenTip}" aria-label="${deafenTip}">${icon(voice.deafened ? 'head-off' : 'head')}</button>`),
++    part('deafen', `<button class="panel-btn ${voice.deafened ? 'off' : ''}" type="button" data-action="deafen" aria-pressed="${voice.deafened}" ${voiceRoom ? '' : 'disabled'} title="${deafenTip}" aria-label="${deafenTip}">${icon(voice.deafened ? 'head-off' : 'head')}${cap(voice.deafened ? 'app.fleet.soundOff' : 'app.fleet.sound')}</button>`),
+     volume('outputVolume'),
+     // 麦克风按钮里的实时音量条只在手机的语音条上显示(桌面端改成右侧的音量滑块)
+-    part('mic', `<button class="mic-btn ${micReady ? '' : 'off'} ${voice.micOpening ? 'opening' : ''} ${speaking && held?.mode === 'current' ? 'talking' : ''}" type="button" data-action="mic" aria-pressed="${micReady}" ${voiceRoom && !voice.transmissionBlocked && (micReady || micAllowed) ? '' : 'disabled'}${voice.micOpening ? ' aria-busy="true"' : ''} title="${micTip}" aria-label="${micReady ? tr('app.voice.micOn') : tr('app.voice.enableMic')}">${icon(micReady ? 'mic' : 'mic-off')}<span class="mic-meter"><i id="mic-level"></i></span></button>`),
++    part('mic', `<button class="mic-btn ${micReady ? '' : 'off'} ${voice.micOpening ? 'opening' : ''} ${speaking && held?.mode === 'current' ? 'talking' : ''}" type="button" data-action="mic" aria-pressed="${micReady}" ${voiceRoom && !voice.transmissionBlocked && (micReady || micAllowed) ? '' : 'disabled'}${voice.micOpening ? ' aria-busy="true"' : ''} title="${micTip}" aria-label="${micReady ? tr('app.voice.micOn') : tr('app.voice.enableMic')}">${icon(micReady ? 'mic' : 'mic-off')}${cap(micReady ? 'app.fleet.mic' : 'app.fleet.micOff')}<span class="mic-meter"><i id="mic-level"></i></span></button>`),
+     volume('micGain'),
+     // 频道录音(对齐 YY):本端能存盘、在语音里且本社区录音策略允许(跨社区浏览按语音所在社区算好的 canRecord)才显示;录制中高亮并显示计时(文字由 fillMicTime 每秒填,不重建按钮)
+     ...(canSaveRecording && voiceRoom && (voice.recording || (awayVoice ? awayVoice.canRecord : canRecordVoice(self, state.guild, groupDefs()))) ? [part('record', `<button class="panel-btn record${voice.recording ? ' on' : ''}" type="button" data-action="record" aria-pressed="${voice.recording}" title="${tr(voice.recording ? 'app.record.stop' : 'app.record.start')}" aria-label="${tr(voice.recording ? 'app.record.stop' : 'app.record.start')}">${icon('record')}<span class="label">${tr('app.record.label')}</span>${voice.recording ? `<span class="rec-time" data-rec-since="${voice.recordingStartedAt}"></span>` : ''}</button>`)] : []),
+     part('talk', tapTalk ? `<button class="talk-button tap-talk ${speaking && held?.mode === 'current' ? 'active' : ''}" type="button" data-talk="current" ${voiceRoom && !voice.transmissionBlocked && micAllowed ? '' : 'disabled'} title="${tr('app.voice.tapTalkTip')}"><span class="label">${modeLabel}</span></button>`
+       : `<button class="tool drop talk-mode" type="button" data-action="talk-mode" aria-haspopup="menu" title="${tr('app.voice.mode')} · ${modeLabel}"><span class="truncate">${modeLabel}</span></button>`),
+     ...(canPriority(self, myRoom, groupDefs(), rooms()) ? [part('priority', `<button class="panel-btn priority" type="button" data-action="priority" aria-pressed="${Boolean(self.priority)}" title="${tr(self.priority ? 'app.voice.priorityOff' : 'app.voice.priorityOn')}" aria-label="${tr('app.voice.priority')}">${icon('star')}<span class="label">${tr('app.voice.priority')}</span></button>`)] : []),
+-    part('settings', `<button class="panel-btn" type="button" data-action="settings" title="${tr('ui.userSettings')}" aria-label="${tr('ui.userSettings')}">${icon('gear')}</button>`),
++    part('settings', `<button class="panel-btn" type="button" data-action="settings" title="${tr('ui.userSettings')}" aria-label="${tr('ui.userSettings')}">${icon('gear')}${cap('app.fleet.settings')}</button>`),
+     part('sep', '<span class="sb-sep"></span>'),
+     part('status', '<span class="sb-status"></span>'),
+   ] : [
+@@ -1132,7 +1210,10 @@ function renderVoice() {
+     status.classList.toggle('talking', kind === 'talking');
+     status.classList.toggle('shouting', speaking && (awayVoice ? awayVoice.talking !== 'current' || awayVoice.priority : isPrioritySpeaker(self, myRoom, groupDefs(), rooms())));
+     setTip(status, line);
+-    setHtml(status, `${icon(kind === 'blocked' ? 'mic-off' : kind === 'talking' ? 'mic' : 'speaker')}<span class="truncate">${esc(line)}</span>`);
++    const audience = speaking && myTalking === 'current' && !awayVoice ? fleetAudience(myRoom) : null;
++    const also = !awayVoice && self.listening?.length ? tr('app.fleet.alsoHear', { rooms: self.listening.map(roomName).join(tr('app.list.separator')) }) : '';
++    if (fleet) setHtml(status, `<b class="truncate">${esc(audience ? tr('app.fleet.audience', { count: audience }) : line)}</b>${self.room && !awayVoice ? `<small class="truncate">${esc(tr('app.fleet.inRoom', { room: roomName(self.room) }) + also)}</small>` : ''}`);
++    else setHtml(status, `${icon(kind === 'blocked' ? 'mic-off' : kind === 'talking' ? 'mic' : 'speaker')}<span class="truncate">${esc(line)}</span>`);
+   }
+   const linkTip = state.sfu ? tr(listeners ? 'app.voice.sfuConnected' : 'app.voice.sfuConnecting') : trh('app.voice.connections', { count: listeners });
+   const netState = connectionStatus(voiceRoom && voice.connectionSummary());
+@@ -1163,7 +1244,7 @@ function renderVoice() {
+       { key: 'room', html: roomLabel },
+       { key: 'network', html: `<span class="sb-net">${network}</span>` },
+       ...(listenPill ? [{ key: 'listen', html: listenPill }] : []),
+-      { key: 'leave', html: `<button class="panel-btn hang" type="button" data-action="leave" title="${tr('app.voice.leave')}" aria-label="${tr('app.voice.leave')}">${icon('hangup')}</button>` },
++      { key: 'leave', html: `<button class="panel-btn hang" type="button" data-action="leave" title="${tr('app.voice.leave')}" aria-label="${tr('app.voice.leave')}">${icon('hangup')}${cap('app.fleet.leave')}</button>` },
+     ]);
+     const trigger = $('[data-action="voice-net"]');
+     const quality = netState === 'app.net.connected' && state.sfu ? qualityBadge(self.id) : '';
+@@ -1329,7 +1410,7 @@ function render(dirty) {
+   // 个人清屏:只影响本机视图,能读这个频道的公屏时才有
+   const clearLocal = readableRoom(current) ? `<button id="chat-clear-local" class="ghost-icon" type="button" title="${tr('app.chat.clearLocal')}" aria-label="${tr('app.chat.clearLocal')}">${icon('eraser')}</button>` : '';
+   const stageToggle = inRoom ? `<button class="ghost-icon m-only stage-toggle" type="button" data-stage-toggle aria-pressed="${!$('.app').classList.contains('stage-off')}" aria-label="${canSeeCounts(self, state.guild) ? trh('app.mobile.occupants', { count: inRoom }) : tr('app.mobile.occupantsToggle')}">${icon('users')}${canSeeCounts(self, state.guild) ? `<span>${inRoom}</span>` : ''}</button>` : '';
+-  if (setHtml(heading, `${back}${thumb}<strong class="truncate" title="${esc(current.name)}">${esc(current.name)}</strong><span class="crumb truncate" title="${subtitle}">${subtitle}</span>${mode ? `<span class="mode-tag ${current.mode}" title="${tr(mode.hint)}">${tr(mode.name)}</span>` : ''}<span class="spacer"></span>${current.description ? `<span class="desc truncate" title="${esc(current.description)}">${esc(current.description)}</span>` : ''}${stageToggle}${clearLocal}${self ? `<button class="ghost-icon" type="button" data-share title="${tr('app.room.share')}" aria-label="${tr('app.room.share')}">${icon('link')}</button>` : ''}${gear}`)) heading.append(rosterOpen);
++  if (setHtml(heading, `${back}${thumb}<strong class="truncate" title="${esc(current.name)}">${esc(current.name)}</strong><span class="crumb truncate" title="${subtitle}">${subtitle}</span>${mode ? `<span class="mode-tag ${current.mode}" title="${tr(mode.hint)}">${tr(mode.name)}</span>` : ''}${isFleet() && inRoom && canSeeCounts(self, state.guild) ? `<span class="fleet-count">${trh('app.fleet.people', { count: inRoom })}</span>` : ''}<span class="spacer"></span>${current.description ? `<span class="desc truncate" title="${esc(current.description)}">${esc(current.description)}</span>` : ''}${isFleet() && inRoom ? `<button class="text-button fleet-density" type="button" data-fleet-tight>${tr(fleetTight(inRoom) ? 'app.fleet.bigger' : 'app.fleet.smaller')}</button>` : ''}${stageToggle}${clearLocal}${self ? `<button class="ghost-icon" type="button" data-share title="${tr('app.room.share')}" aria-label="${tr('app.room.share')}">${icon('link')}</button>` : ''}${gear}`)) heading.append(rosterOpen);
+   renderListenBar(current);
+   renderRecordBar(current);
+   renderRoomNotice(current);
+@@ -1428,7 +1509,7 @@ function overlayData() {
+     ({ name, talking, priority, muted, away, groupName, gameIdentity }) => ({
+       name, talking, priority, muted, away, groupName,
+       gameIdentity: gameIdentity && { name: gameIdentity.name, ticker: gameIdentity.ticker },
+-    })), showCounts: canSeeCounts(self, state.guild), mode: settings.overlay, style: settings.overlayStyle };
++    })), showCounts: canSeeCounts(self, state.guild), mode: settings.overlay, style: { ...settings.overlayStyle, skin } };
+ }
+ let desktopOverlay;
+ function renderPip() {
+@@ -1444,7 +1525,7 @@ function renderPip() {
+   }
+   if (!pip) return;
+   pip.document.documentElement.lang = lang;
+-  applyOverlayStyle(pip.document.documentElement, settings.overlayStyle);
++  applyOverlayStyle(pip.document.documentElement, { ...settings.overlayStyle, skin });
+   const content = pip.document.querySelector('#ov');
+   renderOverlay(content, snapshot, lang);
+   setText(pip.document.querySelector('#ov-mode'), settings.overlay === 'all' ? tr('app.overlay.all') : tr('app.overlay.speakers'));
+@@ -1499,7 +1580,7 @@ $('#obs-copy').onclick = async () => {
+     // 外观只附带与默认值不同的项,默认外观的链接与旧版一致
+     const style = { scale: 'scale', fontSize: 'fs', theme: 'theme', opacity: 'opacity', textOpacity: 'to' };
+     const extra = Object.entries(style).filter(([name]) => settings.overlayStyle[name] !== overlayDefaults[name]).map(([name, param]) => `&${param}=${settings.overlayStyle[name]}`).join('');
+-    const url = `${location.origin}/overlay?key=${key}&mode=${settings.overlay}${extra}`;
++    const url = `${location.origin}/overlay?key=${key}&mode=${settings.overlay}${extra}${skin === 'fleet' ? '&skin=fleet' : ''}`;
+     await navigator.clipboard.writeText(url);
+     notify(tr('app.overlay.obsCopied'));
+   } catch (error) {
+@@ -3433,6 +3514,10 @@ $('#setup-admin').onclick = () => {
+ };
+ $('#room-heading').onclick = event => {
+   if (event.target.closest('#chat-clear-local')) return clearChatLocal();
++  if (event.target.closest('[data-fleet-tight]')) {
++    localStorage.setItem('rv-fleet-tight', $('#stage').classList.contains('tight') ? '0' : '1');
++    return render();
++  }
+   if (event.target.closest('[data-share]')) return openShare();
+   if (event.target.closest('[data-room-settings]')) openRoomSettings(rooms().find(item => item.id === selected));
+ };
+@@ -3476,9 +3561,11 @@ $('#channels').onclick = event => {
+   const toggle = event.target.closest('[data-toggle]')?.dataset.toggle;
+   const room = event.target.closest('[data-room]')?.dataset.room;
+   const join = event.target.closest('[data-join]')?.dataset.join;
++  const listen = event.target.closest('[data-listen]')?.dataset.listen;
++  if (listen) return void api('/api/listen', { room: listen, enabled: !state.member.listening?.includes(listen) }).catch(error => notify(error.message));
+   if (join) {
+     // 已经在别的语音频道里:先弹确认抽屉再切(手滑点到隔壁行的耳机,不至于一下子离开正在用的频道);没在语音里时一步进入
+-    if (state.member?.room && state.member.room !== join) {
++    if (!isFleet() && state.member?.room && state.member.room !== join) {
+       return showMenu(join, `<strong>${esc(roomName(join))}</strong>`, [
+         { action: 'room-switch', label: trh('app.room.switchVoice', { room: roomName(state.member.room) }), icon: 'head' },
+         { action: 'room-chat', label: tr('app.room.chatOnly'), icon: 'message' },
+@@ -3487,6 +3574,7 @@ $('#channels').onclick = event => {
+     }
+     selectRoom(join);
+     render();
++    if (isFleet() && isMobile()) setTab('people');
+     return enterRoom(join);
+   }
+   if (toggle) return toggleBranch(toggle);
+@@ -3496,7 +3584,7 @@ $('#channels').onclick = event => {
+     $(`[data-room="${room}"]`)?.focus();
+     // 双击频道直接进入(YY 习惯)
+     if (event.detail === 2) enterRoom(room);
+-    else if (isMobile()) setTab('chat');
++    else if (isMobile()) setTab(isFleet() ? 'people' : 'chat');
+   }
+ };
+ 
+@@ -3652,7 +3740,7 @@ $('#bulk-bar').onclick = event => {
+ 
+ // 进入频道:前端先做权限提示,服务端仍会再次校验
+ // 返回是否已在该频道(本来就在或进入成功)
+-async function enterRoom(id) {
++async function enterRoom(id, offerBack = true) {
+   if (!needMember()) return false;
+   const room = rooms().find(item => item.id === id);
+   if (state.member.room === id) return true;
+@@ -3667,7 +3755,10 @@ async function enterRoom(id) {
+     stopTalk();
+     voice.resumeAudio();
+     clearLeaveVoice();
++    const from = state.member.room;
++    const listened = Boolean(state.member.listening?.includes(id));
+     await api('/api/room', { room: id });
++    if (offerBack) fleetMoved(from, id, listened);
+     return true;
+   } catch (error) {
+     notify(error.message);
+@@ -4374,7 +4465,11 @@ const onAction = async event => {
+       stopTalk();
+       voice.resumeAudio();
+       clearLeaveVoice();
+-      await api('/api/room', { room: selected });
++      const from = state.member.room;
++      const to = selected;
++      const listened = Boolean(state.member.listening?.includes(to));
++      await api('/api/room', { room: to });
++      fleetMoved(from, to, listened);
+     }
+     if (action === 'mic') {
+       if (voice.transmissionBlocked) return;
+@@ -4460,6 +4555,15 @@ document.addEventListener('input', event => {
+   voice.setVolume(id, event.target.value / 100);
+   event.target.style.setProperty('--fill', `${event.target.value / 3}%`);
+   event.target.nextElementSibling.textContent = `${event.target.value}%`;
++  const reset = document.querySelector('#profile-card [data-volume-flip]');
++  if (reset) reset.textContent = tr(event.target.value === '100' ? 'app.fleet.volumeOff' : 'app.fleet.volumeReset');
++  if (isFleet()) renderVoice();
++});
++document.addEventListener('click', event => {
++  const input = event.target.closest('[data-volume-flip]')?.parentElement.querySelector('[data-volume]');
++  if (!input) return;
++  input.value = input.value === '100' ? 0 : 100;
++  input.dispatchEvent(new Event('input', { bubbles: true }));
+ });
+ 
+ // 明暗主题切换
+@@ -4475,12 +4579,31 @@ function onAccent(hex) {
+ }
+ document.documentElement.style.setProperty('--on-accent', onAccent(document.documentElement.style.getPropertyValue('--accent')));
+ 
++function updateThemeColor() {
++  const dark = document.documentElement.dataset.theme === 'dark';
++  const color = skin === 'fleet' ? (dark ? '#191b1f' : '#dfe1e6') : dark ? '#0b0d11' : '#f4f6f9';
++  document.querySelector('meta[name=theme-color]').setAttribute('content', color);
++}
++
++function applySkin(value) {
++  skin = normalizeSkin(value);
++  localStorage.setItem('rv-skin', skin);
++  document.documentElement.dataset.skin = skin;
++  const form = $('#settings-form');
++  if (form?.elements?.skin) form.elements.skin.value = skin;
++  updateThemeColor();
++  if ($('#settings-dialog').open) renderSettings();
++  if (!isFleet() && $('.app').dataset.tab === 'people') setTab('chat');
++  render();
++  dockFleetLogs();
++}
++
+ function applyTheme(theme) {
+   document.documentElement.dataset.theme = theme;
+   desktop?.emit('desktop-theme', theme);
+   $('#theme-toggle use').setAttribute('href', theme === 'dark' ? '#i-sun' : '#i-moon');
+   // 手机浏览器的状态栏颜色跟着轻顶栏(--bar)走
+-  document.querySelector('meta[name=theme-color]').setAttribute('content', theme === 'dark' ? '#0b0d11' : '#f4f6f9');
++  updateThemeColor();
+ }
+ applyTheme(document.documentElement.dataset.theme);
+ $('#theme-toggle').onclick = () => {
+@@ -4518,6 +4641,136 @@ for (const button of [$('#lang-toggle'), ...document.querySelectorAll('[data-lan
+ const paneApp = $('.app');
+ const rosterDocked = matchMedia('(min-width: 816px)');
+ const rosterWide = matchMedia('(min-width: 1081px)');
++// 新版界面桌面布局:成员与日志移进右栏,与聊天共用标签页
++const fleetDesk = matchMedia('(min-width: 681px)');
++function dockFleetLogs() {
++  const panel = $('#roster-logs-panel');
++  const docked = skin === 'fleet' && fleetDesk.matches;
++  if (docked === (panel.parentElement === $('.main'))) return;
++  if (docked) {
++    selectRosterTab($('#roster-members-tab'));
++    $('.main').append(panel, $('.roster'));
++    panel.hidden = false;
++    loadRosterLogs();
++    renderRoster();
++  } else {
++    $('.main').after($('.roster'));
++    $('.roster .roster-tip').before(panel);
++    panel.hidden = true;
++    ++rosterLogRun;
++    rosterFeed = null;
++    $('#roster-logs').replaceChildren();
++    $('#roster-logs-scope').textContent = '';
++  }
++}
++// 右栏:聊天 / 成员 / 日志 三个标签,记住上次停在哪个;不在聊天页时来了新消息就给聊天标签点个红点
++const fleetTabs = $('#fleet-tabs');
++function setFleetTab(name) {
++  const tab = ['chat', 'logs', 'members'].includes(name) ? name : 'chat';
++  $('.app').dataset.fleetTab = tab;
++  localStorage.setItem('rv-fleet-tab', tab);
++  for (const button of fleetTabs.querySelectorAll('button')) {
++    const active = button.dataset.fleetTabTo === tab;
++    button.setAttribute('aria-selected', String(active));
++    button.tabIndex = active ? 0 : -1;
++    if (active) button.classList.remove('dot');
++  }
++  if (tab === 'members') renderRoster();
++}
++fleetTabs.onclick = event => {
++  const button = event.target.closest('[data-fleet-tab-to]');
++  if (button) setFleetTab(button.dataset.fleetTabTo);
++};
++fleetTabs.onkeydown = event => {
++  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
++  if (!step) return;
++  event.preventDefault();
++  const buttons = [...fleetTabs.querySelectorAll('button')];
++  const next = buttons[(buttons.indexOf(document.activeElement) + step + buttons.length) % buttons.length];
++  next.focus();
++  setFleetTab(next.dataset.fleetTabTo);
++};
++let fleetSeen = '';
++new MutationObserver(() => {
++  const last = channelMessages(selected).at(-1);
++  const key = `${selected}:${last?.id || ''}`;
++  const fresh = fleetSeen.startsWith(`${selected}:`) && key !== fleetSeen && last && last.author !== state.member?.id;
++  fleetSeen = key;
++  if (fresh && !$('.app').classList.contains('fleet-chat')) $('#fleet-chat-toggle').classList.add('dot');
++  if (fresh && $('.app').dataset.fleetTab !== 'chat') fleetTabs.querySelector('[data-fleet-tab-to="chat"]').classList.add('dot');
++}).observe($('#messages'), { childList: true });
++// 右栏开合:宽窗口记住上次的选择;窗口窄于 1000 时默认收起,打开后占住队友区的位置
++const fleetWide = matchMedia('(min-width: 1000px)');
++function setFleetChat(open, remember = false) {
++  $('.app').classList.toggle('fleet-chat', open);
++  const button = $('#fleet-chat-toggle');
++  button.setAttribute('aria-pressed', String(open));
++  if (open) button.classList.remove('dot');
++  if (remember && fleetWide.matches) localStorage.setItem('rv-fleet-chat', open ? '1' : '0');
++  if (open && isFleet()) {
++    renderMessages();
++    syncReads();
++    renderRoster();
++  }
++}
++const restoreFleetChat = () => setFleetChat(fleetWide.matches && localStorage.getItem('rv-fleet-chat') !== '0');
++fleetWide.addEventListener('change', restoreFleetChat);
++$('#fleet-chat-toggle').onclick = () => setFleetChat(!$('.app').classList.contains('fleet-chat'), true);
++$('#fleet-chat-close').onclick = () => setFleetChat(false, true);
++// 右栏拖宽窄(鼠标或左右方向键),本机记住
++const chatResizer = $('#chat-resizer');
++const setChatWidth = width => {
++  const value = Math.round(Math.max(240, Math.min(560, $('.main').clientWidth * .6, width)));
++  $('.app').style.setProperty('--chat-w', `${value}px`);
++  localStorage.setItem('rv-fleet-chat-w', value);
++};
++if (Number(localStorage.getItem('rv-fleet-chat-w')) >= 240) $('.app').style.setProperty('--chat-w', `${Number(localStorage.getItem('rv-fleet-chat-w'))}px`);
++chatResizer.onpointerdown = event => {
++  chatResizer.setPointerCapture(event.pointerId);
++  chatResizer.onpointermove = move => setChatWidth($('.main').getBoundingClientRect().right - move.clientX);
++};
++chatResizer.onpointerup = chatResizer.onpointercancel = () => { chatResizer.onpointermove = null; };
++chatResizer.onkeydown = event => {
++  const step = { ArrowLeft: 20, ArrowRight: -20 }[event.key];
++  if (step) setChatWidth(fleetTabs.getBoundingClientRect().width + step);
++};
++setFleetTab(localStorage.getItem('rv-fleet-tab'));
++fleetDesk.addEventListener('change', dockFleetLogs);
++// 频道树搜索:频道名命中则整支显示,成员命中则连同上级频道一起显示
++function filterTree() {
++  const query = $('#tree-filter').value.trim().toLowerCase();
++  const visit = (branch, inherited) => {
++    const own = inherited || Boolean(branch.querySelector(':scope > .room-link .name')?.textContent.toLowerCase().includes(query));
++    let shown = own;
++    for (const node of branch.children) {
++      if (node.matches('.tree-member')) {
++        const hit = own || node.textContent.toLowerCase().includes(query);
++        node.classList.toggle('tf-off', !hit);
++        shown ||= hit;
++      } else if (node.matches('.branch')) shown = visit(node, own) || shown;
++    }
++    branch.classList.toggle('tf-off', !shown);
++    return shown;
++  };
++  for (const branch of document.querySelectorAll('#channels > .branch')) visit(branch, !query);
++}
++$('#tree-filter').oninput = filterTree;
++// 只看有人的频道(正在看的频道始终保留)
++function setTreeBusy(on) {
++  $('#channels').classList.toggle('only-busy', on);
++  $('#tree-busy').setAttribute('aria-pressed', String(on));
++  localStorage.setItem('rv-fleet-busy', on ? '1' : '0');
++}
++$('#tree-busy').onclick = () => setTreeBusy(!$('#channels').classList.contains('only-busy'));
++setTreeBusy(localStorage.getItem('rv-fleet-busy') === '1');
++// 大字:沿用个人设置里的界面字号,一键在 100% 与 120% 之间切换
++$('#font-toggle').onclick = () => setScale(settings.interfaceScale > 100 ? 100 : 120);
++$('#font-toggle').setAttribute('aria-pressed', String(settings.interfaceScale > 100));
++new MutationObserver(() => $('#tree-filter').value && filterTree()).observe($('#channels'), { childList: true, subtree: true });
++queueMicrotask(() => {
++  dockFleetLogs();
++  restoreFleetChat();
++});
+ const rosterOpen = $('#roster-open');
+ const rosterToggle = $('#roster-toggle');
+ const paneDefaults = { side: 248, roster: 232 };
+@@ -4847,6 +5100,7 @@ if (desktop) {
+ // 子模块(public/app/*.js)只经 ctx 取用主文件的函数与状态;可变状态用 getter / setter,其余是引用
+ const ctx = {
+   get lang() { return lang; }, set lang(value) { lang = value; },
++  get skin() { return skin; },
+   get state() { return state; }, set state(value) { state = value; },
+   get joinedDate() { return joinedDate; },
+   get selected() { return selected; }, set selected(value) { selectRoom(value); },
+@@ -4861,7 +5115,7 @@ const ctx = {
+     patchRows, avatar, fullName, nameHtml, levelHtml, activeDot, icon, qualityBadge, talkLabel, setText, setTip, renderVoice, render, renderPip, renderDm, openDm,
+     stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip, older, renderTree, renderRoster, reactionEmojis, everyonePattern, renderMessages,
+     renderDmDot, needMember, enterRoom, renderQueue, fillMicTime, confirmBox, mutedMark, voiceStateMark, openRoomMenu, unreadSummary, memberVolume, coarse,
+-    guildAction, openGuildMenu, switchGuild, away, applyTheme, onAccent, setScale, fillAccount, runVoiceProbe, portRange, guildUrl, setLanguage,
++    guildAction, openGuildMenu, switchGuild, away, applyTheme, applySkin, onAccent, setScale, fillAccount, runVoiceProbe, portRange, guildUrl, setLanguage,
+ };
+ const {
+   renderBans, renderLogs, formatModLog, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog, openRoomSettings,
+diff --git a/public/app/dialogs.js b/public/app/dialogs.js
+index f2a5a1b..d1cbd67 100644
+--- a/public/app/dialogs.js
++++ b/public/app/dialogs.js
+@@ -864,7 +864,7 @@ export function initDialogs(ctx) {
+       ${ctx.state.altUserIds?.includes(member.id) ? `<button class="text-button pc-alts" type="button" data-pc="alts">${tr('app.alts.profileHint')}</button>` : ''}
+       ${!self && isGlobal(ctx.state.member?.role) && ctx.state.guild?.eveLogin ? '<details class="pc-eve" hidden></details>' : ''}
+       <span class="quality"></span>
+-      ${ctx.coarse && !self ? ctx.memberVolume(member) : ''}
++      ${ctx.skin === 'fleet' && !self ? `<div class="pc-volume"><b>${tr('app.fleet.hearVolume')}</b>${ctx.memberVolume(member)}<button class="button" type="button" data-volume-flip>${tr((voice.volumes.get(member.id) ?? 1) === 1 ? 'app.fleet.volumeOff' : 'app.fleet.volumeReset')}</button></div>` : ctx.coarse && !self ? ctx.memberVolume(member) : ''}
+       <div class="pc-actions${self ? " self" : ""}">${self ? `${ctx.state.account?.temp ? '' : `<button class="button primary" type="button" data-pc="edit">${tr("app.profile.edit")}</button>`}<button class="button danger" type="button" data-pc="logout">${tr('ui.logout')}</button>` : ''}${!self && ctx.state.member && !ctx.state.account?.temp && !member.temp ? `<button class="button" type="button" data-pc="dm">${tr('app.member.dm')}</button>` : ''}${!self && menuItems(member).some(item => item.action !== 'dm') ? `<button class="button" type="button" data-pc="manage">${tr('app.profile.manage')}</button>` : ''}</div>
+     </div>`;
+     profilePoint = point;
+@@ -892,7 +892,7 @@ export function initDialogs(ctx) {
+     openProfile(node.dataset.member || node.parentElement.dataset.author, point);
+   });
+   $('#profile-card').onclick = event => {
+-    if (event.target.closest('.volume, .pc-eve')) return;
++    if (event.target.closest('.volume, .pc-volume, .pc-eve')) return;
+     const action = event.target.closest('[data-pc]')?.dataset.pc;
+     const id = $('#profile-card').dataset.target;
+     const rect = $('#profile-card').getBoundingClientRect();
+@@ -1003,6 +1003,7 @@ export function initDialogs(ctx) {
+     if (userSection === 'audio') renderMicPermission();
+     const form = $('#settings-form');
+     form.elements.language.value = ctx.lang;
++    form.elements.skin.value = ctx.skin;
+     form.elements.theme.value = document.documentElement.dataset.theme;
+     form.elements.mode.value = settings.mode;
+     form.elements.threshold.value = settings.threshold;
+@@ -1050,6 +1051,8 @@ export function initDialogs(ctx) {
+     // 界面语言:与顶栏、登录页的一键切换共用一套
+     if (name === 'interfaceScale') return ctx.setScale(value);
+     if (name === 'language') return ctx.setLanguage(value);
++    // 界面风格(旧版 / 新版)：写在 localStorage 的 rv-skin，首屏由 index.html 的内联脚本提前应用
++    if (name === 'skin') return ctx.applySkin(value);
+     // 明暗主题:与顶栏的切换按钮共用一份设置
+     if (name === 'theme') {
+       localStorage.setItem('echo-theme', value);
+diff --git a/public/fleet.css b/public/fleet.css
+new file mode 100644
+index 0000000..ed264de
+--- /dev/null
++++ b/public/fleet.css
+@@ -0,0 +1,321 @@
++/* RallyVox 新版界面(仅 :root[data-skin="fleet"] 生效)。
++   布局:左 频道,中 队友,右 聊天 / 成员 / 日志,底下像打电话一样的大按钮;手机上是底部四个标签。
++   颜色全部走变量,深浅各一套,规则里不写死文字与底色。前缀里的 :not(#_) 只为压过原有规则。 */
++#font-toggle, #tree-busy, .fleet-filter, .fleet-tabs, #fleet-chat-toggle, #chat-resizer, #tabbar [data-tab='people'] { display: none; }
++
++:root[data-skin='fleet']:not(#_) {
++  color-scheme: light; --on-accent: #fff !important;
++  --green: #1d5fc9; --green-strong: #174ea8; --green-soft: #d6e4fb; --green-line: #a9c5f3;
++  --bg: #dfe1e6; --rail: #dfe1e6; --bar: #dfe1e6; --side: #ecedf0; --main: #fff; --panel: #fff; --panel-2: #f1f2f5; --hover: #dfe2e8;
++  --line: #cfd3da; --track: #a9b0bb; --text: #1f2329; --muted: #565d68; --ink-base: #000; --ink-mix: 58%; --shadow: 0 6px 20px #1f232926;
++  --speak: #137a3f; --speak-bg: #d9f3e3; --shout: #9a4a00; --shout-bg: #fde8d2; --shout-active-bg: #9a4a00; --shout-active-fg: #fff;
++  --danger: #bf2c20; --danger-fill: #bf2c20; --danger-bg: #fbdcd8; --status-connecting: #9a5a00;
++}
++:root[data-skin='fleet'][data-theme='dark']:not(#_) {
++  color-scheme: dark; --on-accent: #10233f !important;
++  --green: #8ab6ff; --green-strong: #abcaff; --green-soft: #2c4067; --green-line: #47639a;
++  --bg: #191b1f; --rail: #191b1f; --bar: #191b1f; --side: #212429; --main: #2a2d33; --panel: #2f333a; --panel-2: #24272c; --hover: #3a3f48;
++  --line: #40454e; --track: #5b626d; --text: #eeeff2; --muted: #adb3be; --ink-base: #fff; --ink-mix: 100%; --shadow: 0 8px 26px #0007;
++  --speak: #5fd38d; --speak-bg: #234635; --shout: #ffb066; --shout-bg: #4c3520; --shout-active-bg: #ffb066; --shout-active-fg: #2b1600;
++  --danger: #ff9488; --danger-fill: #c23b2e; --danger-bg: #5a2a26; --status-connecting: #ffb84d;
++}
++
++:root[data-skin='fleet']:not(#_) {
++  & .button.primary { background: var(--green); border-color: transparent; color: var(--on-accent); }
++  & .button.primary:hover:not(:disabled) { background: var(--green-strong); }
++  & .tb-button, & .ghost-icon { color: var(--text); }
++  & .message { font-size: var(--fs-md); }
++  & .message-actions .ghost-icon { width: 34px; height: 32px; }
++  & .message-actions .ghost-icon:hover { background: var(--hover); color: var(--green-strong); }
++  & #profile-card { border-radius: 14px; }
++  & .pc-volume { display: grid; gap: 8px; margin: 6px 0; padding: 10px 12px; border-radius: 10px; background: var(--panel-2); }
++  & .pc-volume b { font-size: var(--fs-sm); }
++
++  /* 频道树 */
++  & .fleet-filter { flex: none; display: flex; align-items: center; gap: 8px; height: 38px; margin: 4px 10px 8px; padding: 0 12px; border-radius: 10px; background: var(--main); color: var(--muted); }
++  & .fleet-filter:focus-within { outline: 2px solid var(--green); }
++  & .fleet-filter svg { flex: none; width: 17px; height: 17px; }
++  & #tree-filter { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font-size: var(--fs-md); }
++  & #tree-busy { display: inline-flex; align-items: center; min-height: 30px; margin-left: 8px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: var(--fs-sm); cursor: pointer; }
++  & #tree-busy:hover { background: var(--hover); }
++  & #tree-busy[aria-pressed='true'] { background: var(--green-soft); color: var(--green-strong); font-weight: 600; }
++  & .side-head #channel-add { margin-left: auto; }
++  & .channels .tf-off, & .channels.only-busy .branch:not(:has(.tree-member, .room-count, .selected, .sealed, .chevron:not(.open))) { display: none; }
++  & .branch { position: relative; }
++  & .room-link { min-height: 40px; border-radius: 10px; font-weight: 600; }
++  & .room-link.selected { background: var(--hover); color: var(--text); }
++  & .room-link.joined { background: var(--green-soft); color: var(--green-strong); }
++  & .room-link.joined > svg:not(.lock) { color: inherit; }
++  & .room-count { background: none; }
++  & .tree-member { min-height: 30px; color: var(--text); font-size: calc(14px * var(--ui-scale, 1)); border-radius: 8px; }
++  & .tree-member .avatar { --size: 22px; }
++  & .tree-member.speaking .name { color: var(--speak); font-weight: 700; }
++  & .tree-member.speaking.shouting .name { color: var(--shout); }
++
++  /* 队友 */
++  & .room-head .crumb { display: none; }
++  & .fleet-count { color: var(--muted); font-size: var(--fs-sm); white-space: nowrap; }
++  & .fleet-density { color: var(--text); white-space: nowrap; }
++  & .stage { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr)); align-content: start; align-items: stretch; gap: 4px; padding: 8px 12px 16px; border: 0; background: var(--main); overflow: hidden auto; }
++  & .stage[hidden] { display: none; }
++  & .stage .stage-empty, & .stage .queue-panel, & .stage .stage-nobody, & .stage > [role='status'] { grid-column: 1 / -1; width: auto; max-width: none; }
++  & .stage .stage-nobody { margin: 24px 0 4px; text-align: center; color: var(--muted); }
++  & .stage .stage-empty { order: -1; position: static; flex-wrap: wrap; padding: 10px 14px; border-radius: 12px; background: var(--panel-2); font-size: var(--fs-md); }
++  & .stage .stage-empty .button { min-height: 38px; height: auto; padding: 0 18px; border-radius: 10px; }
++  & .person { display: flex; align-items: center; gap: 14px; min-height: 72px; padding: 8px 12px; border-radius: 12px; color: var(--text); text-align: left; }
++  & .person .avatar { --size: 48px; }
++  & .person .avatar.speaking { box-shadow: 0 0 0 2px var(--main), 0 0 0 5px var(--ring); }
++  & .person-face { position: relative; flex: none; }
++  & .person-face .voice-mark { position: absolute; right: -5px; bottom: -4px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--danger); color: var(--main); box-shadow: 0 0 0 2px var(--main); }
++  & .person-text { flex: 1; min-width: 0; display: grid; }
++  & .person-name { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
++  & .person-name small { flex: none; color: var(--muted); font-size: var(--fs-xs); }
++  & .person .who { max-width: none; font-size: calc(17px * var(--ui-scale, 1)); line-height: 1.4; }
++  & .person-note { color: var(--muted); font-size: var(--fs-sm); }
++  & .person-note.warn { color: var(--danger); font-weight: 600; }
++  & .person.speaking { background: var(--speak-bg); }
++  & .person.speaking .person-note.on { color: var(--speak); font-weight: 700; }
++  & .person.speaking.shouting { background: var(--shout-bg); }
++  & .person.speaking.shouting .person-note.on { color: var(--shout); }
++  & .person.bulk-selected { outline: 2px solid var(--green); outline-offset: -2px; }
++  & .stage.tight { grid-template-columns: repeat(auto-fill, minmax(min(168px, 100%), 1fr)); gap: 2px; }
++  & .stage.tight .person { gap: 10px; min-height: 48px; padding: 4px 8px; }
++  & .stage.tight .person .avatar { --size: 32px; }
++  & .stage.tight .person .who { font-size: var(--fs-md); line-height: 1.25; }
++  & .stage.tight .person-note { font-size: var(--fs-xs); line-height: 1.3; }
++  & .stage.tight .person-face .voice-mark { width: 17px; height: 17px; }
++  & .stage.tight .person-face .voice-mark svg { width: 10px; height: 10px; }
++
++  /* 底栏里的字 */
++  & .statusbar .sb-status { background: none; box-shadow: none; }
++  & .statusbar .sb-status b, & .statusbar .sb-status small { display: block; width: auto; max-width: 100%; height: auto; padding: 0; border: 0; background: none; }
++  & #notice { font-size: var(--fs-md); }
++}
++
++/* ===== 桌面 ===== */
++@media (min-width: 681px) {
++  :root[data-skin='fleet']:not(#_) {
++    & .app, & .app.no-roster { grid-template: 48px minmax(0, 1fr) auto / var(--rail-w) var(--side-w) minmax(0, 1fr); grid-template-areas: 'bar bar bar' 'rail side main' 'foot foot foot'; }
++    & .app > .roster, & #roster-toggle, & #roster-open { display: none; }
++    & #font-toggle, & #fleet-chat-toggle { display: inline-flex; align-items: center; gap: 6px; width: auto; padding: 0 10px; font-size: var(--fs-sm); }
++    & #fleet-chat-toggle { position: relative; }
++    & #fleet-chat-toggle svg { width: 18px; height: 18px; }
++    & #font-toggle[aria-pressed='true'], & #fleet-chat-toggle[aria-pressed='true'] { background: var(--hover); font-weight: 600; }
++    & #fleet-chat-toggle.dot::after, & .fleet-tabs .dot::after { content: ''; position: absolute; top: 7px; right: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--danger); }
++    & .sidebar { border: 0; }
++    & .side-head { color: var(--text); font-size: var(--fs-md); }
++    /* 左栏:社区名、标题行(带邀请)、搜索各占一小行,高度留给频道 */
++    & .sidebar { display: grid; grid-template: auto auto auto minmax(0, 1fr) auto / minmax(0, 1fr) auto; }
++    & .sidebar .guild-card { grid-area: 1 / 1 / 2 / -1; border: 0; background: none; }
++    & .sidebar .guild-card[hidden], & #sidebar-invite[hidden], & .gc-banner { display: none; }
++    & .gc-logo { margin-top: 0; }
++    & .sidebar .side-head > * { flex: none; white-space: nowrap; }
++    & .sidebar .side-head { gap: 2px; padding: 0 2px 0 12px; }
++    & .sidebar .side-head > * { padding-inline: 5px; }
++    & .sidebar .side-head > :first-child { padding-inline: 0; }
++    & .sidebar .side-head { grid-area: 2 / 1; min-width: 0; border: 0; }
++    & #sidebar-invite { grid-area: 2 / 2; align-self: center; width: auto; min-height: 32px; margin: 0 10px 0 0; padding: 0 10px; border: 0; border-radius: 8px; background: var(--main); color: var(--green-strong); font-size: var(--fs-sm); }
++    & #sidebar-invite svg { display: none; }
++    & .sidebar .fleet-filter { grid-area: 3 / 1 / 4 / -1; }
++    & #channels { grid-area: 4 / 1 / 5 / -1; min-height: 0; overflow-y: auto; }
++    & #bulk-bar { grid-area: 5 / 1 / 6 / -1; }
++
++    /* 频道行右边的「进入」「同时听」:听得到的按钮一直在,进入在鼠标或键盘指到时出现 */
++    & .room-join, & .room-listen { position: absolute; top: 4px; right: 4px; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--main); color: var(--green-strong); font-size: var(--fs-sm); font-weight: 700; cursor: pointer; }
++    & .room-join { display: block !important; width: auto; opacity: 0; }
++    & .room-link:hover ~ .room-join, & .room-link:focus-visible ~ .room-join, & .room-join:hover, & .room-join:focus-visible { opacity: 1; }
++    & .room-join:hover, & .room-listen:hover { background: var(--green); color: var(--on-accent); }
++    & .room-listen { display: grid; place-items: center; width: 34px; padding: 0; background: none; color: var(--muted); }
++    & .room-listen svg { width: 17px; height: 17px; }
++    & .room-listen[aria-pressed='true'] { background: var(--green-soft); color: var(--green-strong); }
++    & .branch:has(> .room-listen) > .room-link { padding-right: 42px; }
++    & .branch:has(> .room-listen) > .room-join { right: 42px; }
++    & .room-link .listen-mark { display: none; }
++
++    /* 中间队友,右边一栏 */
++    & .main { display: grid; grid-template: repeat(6, auto) minmax(0, 1fr) / minmax(0, 1fr); position: relative; overflow: hidden; }
++    & .main > * { grid-column: 1; }
++    & .room-head { grid-row: 1; height: 60px; padding: 0 12px 0 20px; border: 0; }
++    & #room-listen-bar { grid-row: 2; } & #room-record-bar { grid-row: 3; } & #room-notice { grid-row: 4; } & #reconnecting { grid-row: 5; } & #alert-banner { grid-row: 6; }
++    & .stage { grid-row: 7; }
++    & .main > .chat, & .main > .roster, & .main > .fleet-tabs, & .main > #roster-logs-panel, & .main > #chat-resizer { display: none; }
++    & .fleet-chat .main { grid-template-columns: minmax(0, 1fr) min(var(--chat-w, 320px), 60%); }
++    & .fleet-chat .main > .fleet-tabs { grid-area: 1 / 2; display: flex; align-items: center; gap: 2px; padding: 0 8px; border-left: 1px solid var(--line); }
++    & .fleet-tabs button { position: relative; min-height: 38px; padding: 0 14px; border: 0; border-radius: 10px; background: none; color: var(--muted); font-size: var(--fs-md); font-weight: 600; cursor: pointer; white-space: nowrap; }
++    & .fleet-tabs button:hover { background: var(--hover); }
++    & .fleet-tabs button[aria-selected='true'] { background: var(--green-soft); color: var(--green-strong); }
++    & #fleet-chat-close { margin-left: auto; padding: 0 8px; font-size: var(--fs-sm); font-weight: 400; }
++    & .fleet-chat[data-fleet-tab='chat'] .main > .chat, & .fleet-chat[data-fleet-tab='logs'] .main > #roster-logs-panel, & .fleet-chat[data-fleet-tab='members'] .main > .roster {
++      grid-area: 2 / 2 / 8 / 3; position: relative; display: flex; flex-direction: column; width: auto; min-height: 0; margin: 0; overflow: hidden; border: 0; border-left: 1px solid var(--line); background: var(--main); box-shadow: none; }
++    & .fleet-chat .main > #chat-resizer { grid-area: 1 / 2 / 8 / 3; display: block; justify-self: start; z-index: 3; width: 9px; margin-left: -4px; cursor: col-resize; touch-action: none; }
++    & #chat-resizer:hover, & #chat-resizer:focus-visible { background: var(--green); opacity: .45; outline: 0; }
++    & .chat { flex: none; }
++    & .messages { flex: 1; padding: 8px 14px 18px; }
++    & .composer { padding: 8px 12px 12px; border: 0; background: none; }
++    & .composer textarea[name='text'] { min-height: 42px; border-radius: 10px; background: var(--panel-2); }
++
++    /* 右栏里的成员与日志 */
++    & .main > .roster .side-head { position: absolute; z-index: 1; top: 4px; right: 4px; height: 40px; padding: 0; border: 0; background: none; }
++    & .main > .roster :is(.roster-tabs, #roster-close, .pane-resizer, .roster-tip, .legend) { display: none; }
++    & .main > .roster .roster-search { margin: 6px 80px 6px 12px; min-height: 36px; border-radius: 10px; background: var(--panel-2); }
++    & .main > .roster #members { flex: 1; min-height: 0; overflow-y: auto; }
++    & .member-row { min-height: 50px; }
++    & .main > #roster-logs-panel { padding: 4px 14px 10px; }
++    & #roster-logs-scope { flex: none; margin: 0; padding: 4px 0; border: 0; color: var(--muted); }
++    & #roster-logs { flex: 1; min-height: 0; padding: 0; overflow-y: auto; }
++    & #roster-logs .rl-row { display: flex; gap: 12px; align-items: baseline; padding: 5px 0; font-size: var(--fs-md); color: var(--text); }
++    & #roster-logs .rl-time { flex: none; color: var(--muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
++    & #roster-logs .rl-row span { min-width: 0; overflow-wrap: anywhere; color: var(--text); }
++    & #roster-logs-more { flex: none; align-self: center; margin-top: 6px; }
++
++    /* 底栏:我 | 麦克风 声音 | 录音 优先发言 说话方式 喊话 设置 离开 */
++    & .statusbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; height: auto; min-height: 84px; padding: 8px 14px; border: 0; background: var(--bar); }
++    & #identity, & #voice-link { display: contents; }
++    & .statusbar :is(.sb-sep, .mic-meter), & .statusbar .sb-link::before, & .statusbar .sb-shout::before, & #voice-link::before, & #voice-card::before { display: none; }
++    & .statusbar .sb-avatar { order: 1; flex: none; width: auto; height: auto; padding: 4px; border: 0; border-radius: 50%; background: none; }
++    & .statusbar .sb-avatar .avatar { --size: 48px; --ring-gap: var(--bar); outline: 0; animation: none; }
++    & .statusbar .sb-status { order: 2; flex: 1 1 170px; display: block; width: auto; min-width: 0; max-width: 340px; margin: 0 6px; color: var(--text); }
++    & .statusbar .sb-status b { font-size: calc(17px * var(--ui-scale, 1)); font-weight: 700; line-height: 1.4; }
++    & .statusbar .sb-status small { color: var(--muted); font-size: var(--fs-sm); }
++    & .statusbar .sb-status.talking b { color: var(--speak); }
++    & .statusbar .sb-status.shouting b { color: var(--shout); }
++    & .statusbar .sb-status.blocked b { color: var(--danger); }
++    & .statusbar .sb-room:not(.sb-home) { display: none; }
++    & .statusbar .sb-home { order: 3; min-width: 0; max-width: 200px; }
++    & .statusbar :is(.panel-btn, .mic-btn) { display: grid; justify-items: center; align-content: center; gap: 2px; width: auto; min-width: 60px; height: 64px; margin: 0; padding: 4px 6px; border: 0; border-radius: 14px; background: none; box-shadow: none; color: var(--text); font-size: var(--fs-sm); white-space: nowrap; }
++    & .statusbar .label { display: block; font-weight: 500; }
++    /* v0.9.4 新加的「正在说话」条与状态小标签:中间的成员卡片和左侧状态文字已经在说同一件事 */
++    & #speaking-strip, & .statusbar .voice-state:not(.urgent), & .statusbar .compact-label { display: none; }
++    & .statusbar .voice-state.urgent { order: 3; }
++    & .statusbar { box-shadow: none; }
++    & .statusbar :is(.panel-btn, .mic-btn) svg { width: 22px; height: 22px; color: inherit; }
++    & .statusbar :is(.panel-btn, .mic-btn):hover:not(:disabled) { background: var(--hover); color: var(--text); }
++    & .statusbar .mic-btn, & .statusbar [data-action='deafen'] { order: 4; min-width: 84px; background: var(--main); font-weight: 600; }
++    & .statusbar [data-action='deafen'] { order: 5; }
++    & .statusbar .mic-btn svg, & .statusbar [data-action='deafen'] svg { width: 26px; height: 26px; }
++    & .statusbar .mic-btn.opening { background: var(--green-soft); }
++    & .statusbar .mic-btn.talking, & .statusbar .mic-btn.talking:hover { background: var(--speak); color: var(--main); }
++    & .statusbar .mic-btn.off, & .statusbar [data-action='deafen'].off { background: var(--danger-bg); color: var(--danger); }
++    /* 音量滑块各跟在自己的按钮后面:麦克风 | 声音 */
++    & .statusbar .sb-vol { order: 6; display: flex; align-items: center; width: 80px; margin: 0 4px; }
++    & .statusbar .sb-vol:has([data-setting='micGain']) { order: 4; }
++    & .statusbar .sb-net { order: 7; margin-left: auto; display: flex; align-items: center; gap: 6px; }
++    & .statusbar .voice-mode:not(.voice-blocked) { display: none; }
++    & .statusbar .record { order: 8; } & .statusbar .priority { order: 9; }
++    & .statusbar .record.on { background: var(--danger-bg); color: var(--danger); }
++    & .statusbar .priority[aria-pressed='true'] { background: var(--shout-bg); color: var(--shout); }
++    & .statusbar :is(.talk-mode, .tap-talk) { order: 10; height: 44px; max-width: 190px; margin: 0; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: none; color: var(--text); font-size: var(--fs-sm); }
++    & .statusbar .talk-mode:hover { background: var(--hover); }
++    & .statusbar .tap-talk.active { background: var(--speak); color: var(--main); }
++    & .statusbar #voice-card:not([hidden]) { order: 11; display: flex; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
++    & .statusbar #voice-card .talk-group { display: flex; min-width: 0; border: 0; background: none; }
++    & .statusbar #voice-card :is(.talk-button, .target) { display: flex; align-items: center; gap: 6px; height: 44px; margin: 0; padding: 0 12px; border: 0; border-radius: 12px; background: var(--shout-bg); color: var(--shout); font-size: var(--fs-sm); font-weight: 700; }
++    & .statusbar #voice-card .talk-group .talk-button { border-radius: 12px 0 0 12px; }
++    & .statusbar #voice-card .target { max-width: 130px; border-left: 1px solid var(--bar); border-radius: 0 12px 12px 0; font-weight: 400; }
++    & .statusbar #voice-card .active { background: var(--shout-active-bg); color: var(--shout-active-fg); transform: none; }
++    & .statusbar kbd { border-color: currentColor; background: none; color: inherit; }
++    & .statusbar [data-action='settings'] { order: 12; }
++    & .statusbar .hang, & .statusbar .hang:hover:not(:disabled) { order: 13; color: var(--danger); }
++    & .statusbar .hang:hover:not(:disabled) { background: var(--danger-bg); }
++    & #notice { bottom: calc(100px + env(safe-area-inset-bottom, 0px)); }
++  }
++}
++/* 右栏打开时窗口不够宽:右栏占住队友区的位置 */
++@media (min-width: 681px) and (max-width: 999px) {
++  :root[data-skin='fleet']:not(#_) {
++    & #sidebar-invite { width: 34px; padding: 0; justify-content: center; font-size: 0; }
++    & #sidebar-invite svg { display: block; width: 18px; height: 18px; margin: 0; }
++    & .fleet-chat .main { grid-template-columns: minmax(0, 1fr); }
++    & .fleet-chat .main > .stage { display: none; }
++    & .fleet-chat .main > #chat-resizer { display: none; }
++    & .fleet-chat .main > .fleet-tabs { grid-area: 6 / 1; border-left: 0; }
++    & .fleet-chat .main > #alert-banner { grid-row: 5; }
++    & .fleet-chat[data-fleet-tab] .main > :is(.chat, #roster-logs-panel, .roster) { grid-area: 7 / 1; border-left: 0; }
++  }
++}
++/* 底栏:窄一点先收文字与次要项,再窄自然折成两行 */
++@media (min-width: 681px) and (max-width: 1460px) {
++  :root[data-skin='fleet']:not(#_) {
++    & .statusbar kbd { display: none; }
++    & .statusbar .sb-vol { width: 56px; margin: 0 2px; }
++    & .statusbar .panel-btn:not([data-action='deafen']) { min-width: 50px; padding: 4px; }
++    & .statusbar .target { max-width: 96px !important; }
++  }
++}
++@media (min-width: 681px) and (max-width: 1279px) {
++  :root[data-skin='fleet']:not(#_) {
++    & .statusbar .sb-status { flex-basis: 240px; max-width: none; }
++    /* 第一行最右边的滑块:悬停时的数字往左靠,不撑出窗口 */
++    & .statusbar .sb-vol:has([data-setting='outputVolume'])::after { left: auto; right: 0; transform: none; }
++    & .statusbar .sb-net { margin-left: 0; order: 3; }
++    & .statusbar::after { content: ''; order: 7; flex: 1 0 100%; height: 0; }
++    & .statusbar .panel-btn:not([data-action='deafen']) { display: flex; gap: 6px; height: 40px; min-width: 0; padding: 0 10px; border-radius: 10px; }
++    & .statusbar .panel-btn:not([data-action='deafen']) svg { width: 18px; height: 18px; }
++    & .statusbar :is(.talk-mode, .tap-talk), & .statusbar #voice-card :is(.talk-button, .target) { height: 40px; padding: 0 10px; }
++    & .statusbar .hang { margin-left: auto; }
++  }
++}
++@media (min-width: 681px) and (max-width: 800px) {
++  :root[data-skin='fleet']:not(#_) {
++    & .statusbar .sb-status { flex-basis: 120px; }
++  }
++}
++@media (min-width: 681px) and (max-height: 620px) {
++  :root[data-skin='fleet']:not(#_) {
++    & .statusbar { min-height: 0; padding: 6px 12px; }
++    & .statusbar :is(.mic-btn, .panel-btn) { height: 50px; }
++    & .statusbar .sb-avatar .avatar { --size: 38px; }
++    & .room-head { height: 48px; }
++  }
++}
++
++/* ===== 手机 ===== */
++@media (max-width: 680px) {
++  :root[data-skin='fleet']:not(#_) {
++    & .gc-banner { display: none; }
++    & .tabbar { grid-template-columns: repeat(4, 1fr); }
++    & #tabbar [data-tab='people'] { display: grid; }
++    & .app[data-tab='people'] .main { visibility: visible; }
++    & .app[data-tab='people'] .chat, & .app[data-tab='chat'] .stage, & .room-head .stage-toggle, & .app[data-tab='chat'] .fleet-density { display: none; }
++    & .app[data-tab='people'] .stage { flex: 1; min-height: 0; max-height: none; grid-template-columns: minmax(0, 1fr); padding: 6px 10px 12px; }
++    & .app[data-tab='people'] .stage.tight { grid-template-columns: repeat(2, minmax(0, 1fr)); }
++    & .stage .person { display: flex; min-height: 60px; border-radius: 12px; }
++    & .stage.tight .person { min-height: 48px; }
++    & .stage .person .avatar { --size: 44px; } & .stage.tight .person .avatar { --size: 32px; }
++    & .stage .person .who { max-width: none; }
++    & .stage .stage-empty { flex: none; }
++    & .room-join, & .room-listen { top: 0 !important; bottom: auto; height: var(--touch, 44px) !important; }
++    & .room-join { width: auto; padding: 0 12px; border-radius: 10px; opacity: 1; color: var(--green-strong); font-weight: 700; }
++    & .branch:has(> .room-join) > .room-link { padding-right: 62px; }
++    & .room-listen { position: absolute; top: 4px; right: 60px; display: grid; place-items: center; width: 40px; height: 44px; border: 0; border-radius: 10px; background: none; color: var(--muted); }
++    & .room-listen svg { width: 18px; height: 18px; }
++    & .room-listen[aria-pressed='true'] { color: var(--green-strong); background: var(--green-soft); }
++    & .branch:has(> .room-listen) > .room-link { padding-right: 104px; }
++
++    /* 语音条:上面一行是状态,下面一行是拇指够得着的大按钮 */
++    & .statusbar:not(.expanded) { grid-template: auto 64px / minmax(0, 1fr) auto 78px 78px; gap: 6px 8px; padding: 8px 10px 10px; background: var(--bar); box-shadow: none; }
++    & .statusbar:not(.expanded) .sb-room { grid-area: 1 / 1; align-self: center; margin: 0; }
++    & .statusbar:not(.expanded) [data-action='voice-net'] { grid-area: 1 / 2 / 2 / 4; justify-self: end; align-self: center; }
++    & .statusbar:not(.expanded) .voice-mode { display: none; }
++    & .statusbar:not(.expanded) .voice-state { display: none; }
++    & .statusbar:not(.expanded):has(.voice-state.urgent) .sb-room { display: flex; }
++    & .statusbar:not(.expanded) #voice-expand { grid-area: 1 / 4; justify-self: end; height: 36px; }
++    & .statusbar:not(.expanded) :is(.mic-btn, [data-action='deafen'], .tap-talk) { grid-row: 2; width: 100%; height: 64px; border-radius: 16px; background: var(--main); color: var(--text); font-size: var(--fs-sm); }
++    & .statusbar:not(.expanded) :is(.mic-btn, [data-action='deafen']) { display: grid; place-items: center; align-content: center; gap: 2px; padding: 0; }
++    & .statusbar:not(.expanded) :is(.mic-btn, [data-action='deafen']) .label { display: block; }
++    & .statusbar:not(.expanded) :is(.mic-btn, [data-action='deafen']) svg { width: 24px; height: 24px; }
++    & .statusbar:not(.expanded) .tap-talk { grid-column: 1 / 3; background: var(--green); color: var(--on-accent); font-size: calc(18px * var(--ui-scale, 1)); }
++    & .statusbar:not(.expanded) .mic-btn { grid-column: 3; }
++    & .statusbar:not(.expanded):not(:has(.tap-talk)) .mic-btn { grid-column: 1 / 4; }
++    & .statusbar:not(.expanded) [data-action='deafen'] { grid-column: 4; }
++    & .statusbar:not(.expanded) .mic-meter { display: none; }
++    & .statusbar .tap-talk.active, & .statusbar .tap-talk:active:not(:disabled), & .statusbar .mic-btn.talking { background: var(--speak); color: var(--main); box-shadow: none; }
++    & .statusbar :is(.mic-btn, [data-action='deafen']).off { background: var(--danger-bg); color: var(--danger); }
++    & .statusbar.expanded :is(.mic-btn, [data-action='deafen'], [data-action='settings'], .hang) .label { display: none; }
++    & .statusbar.expanded .sb-status small { display: none; }
++    & .statusbar.expanded .sb-status.talking b { color: var(--speak); }
++  }
++}
++@media (prefers-reduced-motion: reduce) {
++  :root[data-skin='fleet'] :is(*, *::before, *::after) { animation: none !important; transition: none !important; }
++}
+diff --git a/public/i18n/app.js b/public/i18n/app.js
+index 0c4f54b..c335dce 100644
+--- a/public/i18n/app.js
++++ b/public/i18n/app.js
+@@ -705,6 +705,44 @@ export const zh = {
+   'app.room.peekRule': '看人数:{value}',
+   'app.room.externalRules': '以上规则由外部系统设置,这里只读。',
+   'app.eve.result.locked': '外部身份已由外部系统锁定,不能自行绑定新角色。',
++  'ui.interfaceSkin': '界面风格',
++  'ui.skinDefault': '旧版',
++  'ui.skinFleet': '新版',
++  'app.fleet.tabChat': '聊天',
++  'app.fleet.onlyBusy': '只看有人',
++  'app.fleet.bigText': '大字',
++  'app.fleet.filter': '搜索频道 / 成员',
++  'app.fleet.youMuted': '你把声音关了',
++  'app.fleet.cantHear': '听不到大家',
++  'app.fleet.micOffNote': '闭麦',
++  'app.fleet.volume': '音量 {value}%',
++  'app.fleet.me': '我',
++  'app.fleet.nobody': '这里还没有人',
++  'app.fleet.sealed': '进入后才能看到里面有谁',
++  'app.fleet.sealedNoEntry': '你没有权限查看这里有谁',
++  'app.fleet.moved': '进了 {room}',
++  'app.fleet.goBack': '回 {room}',
++  'app.fleet.mutedHint': '你闭麦了,大家听不到你',
++  'app.fleet.sound': '声音',
++  'app.fleet.soundOff': '声音已关',
++  'app.fleet.mic': '麦克风',
++  'app.fleet.micOff': '已闭麦',
++  'app.fleet.settings': '设置',
++  'app.fleet.leave': '离开',
++  'app.fleet.audience': '{count} 人能听到你',
++  'app.fleet.inRoom': '在 {room}',
++  'app.fleet.alsoHear': ',同时听 {rooms}',
++  'app.fleet.enter': '进入',
++  'app.fleet.listenOn': '不进去,只同时听 {room}',
++  'app.fleet.listenOff': '正在同时听 {room},点一下停',
++  'app.fleet.people': '{count} 人',
++  'app.fleet.bigger': '放大些',
++  'app.fleet.smaller': '紧凑些',
++  'app.fleet.close': '收起',
++  'app.fleet.teammates': '队友',
++  'app.fleet.hearVolume': '你听到的音量',
++  'app.fleet.volumeOff': '关掉这个人的声音',
++  'app.fleet.volumeReset': '恢复成 100%',
+ };
+ 
+ export const en = {
+@@ -1414,4 +1452,42 @@ export const en = {
+   'app.room.peekRule': 'Occupants visible to: {value}',
+   'app.room.externalRules': 'Set by an external system. Read-only here.',
+   'app.eve.result.locked': "External identities are locked by an external system. You can't link new characters yourself.",
++  'ui.interfaceSkin': 'Interface style',
++  'ui.skinDefault': 'Classic',
++  'ui.skinFleet': 'New',
++  'app.fleet.tabChat': 'Chat',
++  'app.fleet.onlyBusy': 'Occupied only',
++  'app.fleet.bigText': 'Large text',
++  'app.fleet.filter': 'Search channels / members',
++  'app.fleet.youMuted': 'You turned this off',
++  'app.fleet.cantHear': 'Sound off',
++  'app.fleet.micOffNote': 'Mic off',
++  'app.fleet.volume': 'Volume {value}%',
++  'app.fleet.me': 'me',
++  'app.fleet.nobody': 'Nobody is here yet',
++  'app.fleet.sealed': 'Join to see who is here',
++  'app.fleet.sealedNoEntry': 'You are not allowed to see who is here',
++  'app.fleet.moved': 'Joined {room}',
++  'app.fleet.goBack': 'Back to {room}',
++  'app.fleet.mutedHint': 'Your mic is off. Nobody can hear you',
++  'app.fleet.sound': 'Sound',
++  'app.fleet.soundOff': 'Sound off',
++  'app.fleet.mic': 'Mic',
++  'app.fleet.micOff': 'Mic off',
++  'app.fleet.settings': 'Settings',
++  'app.fleet.leave': 'Leave',
++  'app.fleet.audience': '{count} can hear you',
++  'app.fleet.inRoom': 'In {room}',
++  'app.fleet.alsoHear': ', also hearing {rooms}',
++  'app.fleet.enter': 'Join',
++  'app.fleet.listenOn': 'Listen to {room} without joining',
++  'app.fleet.listenOff': 'Listening to {room}. Click to stop',
++  'app.fleet.people': '{count} here',
++  'app.fleet.bigger': 'Larger',
++  'app.fleet.smaller': 'Compact',
++  'app.fleet.close': 'Close',
++  'app.fleet.teammates': 'Teammates',
++  'app.fleet.hearVolume': 'Volume for you',
++  'app.fleet.volumeOff': 'Turn this person off',
++  'app.fleet.volumeReset': 'Back to 100%',
+ };
+diff --git a/public/index.html b/public/index.html
+index d6906fd..51b674f 100644
+--- a/public/index.html
++++ b/public/index.html
+@@ -35,6 +35,13 @@
+   </section>
+   <script>
+     const root = document.documentElement;
++    root.dataset.skin = 'default';
++    try {
++      const skinParam = new URLSearchParams(location.search).get('skin');
++      if (skinParam === 'fleet') root.dataset.skin = 'fleet';
++      if (skinParam === 'fleet' || skinParam === 'default') localStorage.setItem('rv-skin', skinParam);
++      root.dataset.skin = localStorage.getItem('rv-skin') === 'fleet' ? 'fleet' : 'default';
++    } catch { /* 浏览器不让存东西:本次按链接参数或默认外观 */ }
+     let announced = false;
+     function finishBoot(kind) {
+       if (kind === 'error') root.dataset.boot = 'error';
+@@ -70,6 +77,7 @@
+   <link rel="stylesheet" href="/styles.css">
+   <!-- 手机专属界面(≤680px):只在窄屏生效,桌面端不加载这份规则 -->
+   <link rel="stylesheet" href="/mobile.css" media="(max-width: 680px)">
++  <link rel="stylesheet" href="/fleet.css">
+   <script type="module" src="/app.js"></script>
+   <div id="desktop-update" role="status" hidden>
+     <span id="update-label"><span id="update-phase"></span><span id="update-detail"></span></span>
+@@ -144,11 +152,13 @@
+       </div>
+       <div class="title-actions">
+         <button id="lang-toggle" class="tb-button lang-toggle" type="button"></button>
++        <button id="font-toggle" class="tb-button" type="button" aria-pressed="false" data-i18n="app.fleet.bigText"></button>
+         <button id="theme-toggle" class="tb-button" type="button" data-i18n-aria-label="ui.toggleTheme" data-i18n-title="ui.toggleLightDark"><svg><use href="#i-moon"/></svg></button>
+         <!-- 独立门户模式下社区栏隐藏,站长从这里进站长管理 -->
+         <button id="admin-top" class="tb-button" type="button" data-i18n-aria-label="ui.adminTitle" hidden><svg aria-hidden="true"><use href="#i-badge"/></svg></button>
+         <button id="alerts-open" class="tb-button" type="button" data-i18n-aria-label="ui.alerts" data-i18n-title="ui.alerts" hidden><svg><use href="#i-siren"/></svg><span class="tb-label" data-i18n="ui.alertsShort"></span><span class="count-badge" hidden></span></button>
+         <button id="dm-open" class="tb-button" type="button" data-i18n-aria-label="ui.directMessages" data-i18n-title="ui.directMessages" hidden><svg><use href="#i-message"/></svg><span class="dot" hidden></span></button>
++        <button id="fleet-chat-toggle" class="tb-button" type="button" aria-pressed="false"><svg aria-hidden="true"><use href="#i-panel-open"/></svg><span data-i18n="app.fleet.tabChat"></span></button>
+         <button id="roster-toggle" class="tb-button" type="button" aria-controls="roster" data-i18n-aria-label="ui.toggleRoster" data-i18n-title="ui.memberList"><svg><use href="#i-users"/></svg></button>
+         <button id="invites-open" class="tb-button" type="button" data-i18n-aria-label="ui.invites" data-i18n-title="ui.invites" hidden><svg><use href="#i-link"/></svg></button>
+         <button id="m-settings" class="tb-button m-only" type="button" data-i18n-aria-label="ui.userSettings"><svg><use href="#i-gear"/></svg></button>
+@@ -169,8 +179,9 @@
+       <div class="pane-resizer" data-pane="side" role="separator" aria-orientation="vertical" data-i18n-aria-label="ui.resizeChannelSidebar"></div>
+       <!-- 社区卡片(参照 KOOK):头图 + 标志 + 名称 + 频道号;没上传头图时显示默认头图(dialogs.js 的 renderGuild) -->
+       <div class="guild-card" id="guild-card" hidden></div>
+-      <div class="side-head"><span data-i18n="ui.channels"></span><button id="channel-add" class="ghost-icon" data-i18n-aria-label="ui.newChannel" data-i18n-title="ui.newChannel" hidden><svg><use href="#i-plus"/></svg></button></div>
++      <div class="side-head"><span data-i18n="ui.channels"></span><button id="tree-busy" type="button" aria-pressed="false" data-i18n="app.fleet.onlyBusy"></button><button id="channel-add" class="ghost-icon" data-i18n-aria-label="ui.newChannel" data-i18n-title="ui.newChannel" hidden><svg><use href="#i-plus"/></svg></button></div>
+       <button id="sidebar-invite" class="button" type="button" hidden><svg aria-hidden="true"><use href="#i-user-plus"/></svg><span data-i18n="ui.inviteMembers"></span></button>
++      <label class="fleet-filter"><svg aria-hidden="true"><use href="#i-search"/></svg><input id="tree-filter" type="search" autocomplete="off" data-i18n-placeholder="app.fleet.filter" data-i18n-aria-label="app.fleet.filter"></label>
+       <nav id="channels" class="channels" data-i18n-aria-label="ui.voiceChannels"></nav>
+       <!-- YY 式多选工具条:Ctrl / Shift 点选了成员才出现(app.js 的 renderBulk) -->
+       <div id="bulk-bar" class="bulk-bar" hidden><span id="bulk-count" class="truncate"></span><button class="button primary" type="button" data-bulk="move" data-i18n="ui.bulkMove"></button><button class="text-button" type="button" data-bulk="clear" data-i18n="ui.bulkClear"></button></div>
+@@ -187,6 +198,13 @@
+       <div id="reconnecting" role="status" data-i18n="app.status.reconnecting" hidden></div>
+       <div id="alert-banner" class="alert-banner" role="alert" hidden></div>
+       <section id="stage" class="stage" data-i18n-aria-label="ui.channelMembers"></section>
++      <div id="chat-resizer" role="separator" tabindex="0" aria-orientation="vertical" data-i18n-aria-label="ui.resizeRightPanel"></div>
++      <div id="fleet-tabs" class="fleet-tabs" role="tablist">
++        <button type="button" role="tab" data-fleet-tab-to="chat" data-i18n="app.fleet.tabChat"></button>
++        <button type="button" role="tab" data-fleet-tab-to="members" data-i18n="ui.members"></button>
++        <button type="button" role="tab" data-fleet-tab-to="logs" data-i18n="ui.logs"></button>
++        <button type="button" id="fleet-chat-close" data-i18n="app.fleet.close"></button>
++      </div>
+       <div id="speaking-strip" hidden>
+         <span class="speaking-label" data-i18n="app.voice.nowSpeaking"></span>
+         <div id="speaking-list"></div>
+@@ -275,6 +293,7 @@
+     <!-- 手机底部导航(≤680px 才显示):频道 / 聊天 / 成员 -->
+     <nav id="tabbar" class="tabbar m-only" data-i18n-aria-label="ui.mobileTabs">
+       <button type="button" data-tab="channels"><svg aria-hidden="true"><use href="#i-speaker"/></svg><span data-i18n="ui.channels"></span><b class="tab-badge" hidden></b></button>
++      <button type="button" data-tab="people"><svg aria-hidden="true"><use href="#i-head"/></svg><span data-i18n="app.fleet.teammates"></span></button>
+       <button type="button" data-tab="chat"><svg aria-hidden="true"><use href="#i-message"/></svg><span data-i18n="ui.tabChat"></span></button>
+       <button type="button" data-tab="members"><svg aria-hidden="true"><use href="#i-users"/></svg><span data-i18n="ui.members"></span><b class="tab-badge quiet" hidden></b></button>
+     </nav>
+@@ -623,6 +642,10 @@
+             <section class="hub-pane" data-pane="appearance" hidden>
+               <label><span data-i18n="ui.language"></span><select name="language" id="language"><option value="zh-CN" data-i18n="ui.chinese"></option><option value="en" data-i18n="ui.english"></option></select></label>
+               <small class="admin-hint" data-i18n="ui.languageHint"></small>
++              <fieldset class="seg"><legend data-i18n="ui.interfaceSkin"></legend>
++                <label><input type="radio" name="skin" value="default"><span data-i18n="ui.skinDefault"></span></label>
++                <label><input type="radio" name="skin" value="fleet"><span data-i18n="ui.skinFleet"></span></label>
++              </fieldset>
+               <fieldset class="seg"><legend data-i18n="ui.theme"></legend>
+                 <label><input type="radio" name="theme" value="light"><span data-i18n="ui.themeLight"></span></label>
+                 <label><input type="radio" name="theme" value="dark"><span data-i18n="ui.themeDark"></span></label>
+diff --git a/public/overlay-view.js b/public/overlay-view.js
+index 4e29889..3f08a8a 100644
+--- a/public/overlay-view.js
++++ b/public/overlay-view.js
+@@ -48,6 +48,7 @@ export function applyOverlayStyle(root, style) {
+   root.style.setProperty('--ov-bg-alpha', style.opacity / 100);
+   root.style.setProperty('--ov-text-alpha', (style.textOpacity ?? overlayDefaults.textOpacity) / 100);
+   root.dataset.ovTheme = style.theme;
++  root.dataset.ovSkin = style.skin === 'fleet' ? 'fleet' : 'default';
+ }
+ 
+ // 说话方式(行的类名):本频道说话为空(绿),开着优先发言(服务端只在仍管理该频道时保留 priority)为 shouting(橙);
+diff --git a/public/overlay.css b/public/overlay.css
+index d3ee9b6..558ac7f 100644
+--- a/public/overlay.css
++++ b/public/overlay.css
+@@ -41,3 +41,11 @@ body.pip { background: #1a1c1f; }
+ .ov-header { display: flex; gap: 4px; align-items: start; }
+ .ov-header .ov-more { flex: none; font-size: .9em; padding-block: 1px; }
+ .ov-more { width: fit-content; padding: 2px 9px; border-radius: 99px; background: rgb(var(--ov-bg) / var(--ov-bg-alpha)); color: var(--ov-ink); opacity: var(--ov-text-alpha); font-weight: 600; text-shadow: var(--ov-outline); }
++
++/* 新版界面的小窗(跟随主界面「界面风格」;OBS 链接可带 &skin=fleet):素底,说话的人整行变绿;底色与文字不透明度沿用现有设置 */
++:root[data-ov-skin='fleet'] { --ov-bg: 33 36 41; --ov-ink: #eeeff2; --ov-halo: #000; }
++[data-ov-skin='fleet'] .ov-room { background: rgb(var(--ov-bg) / .9); color: var(--ov-ink); border-radius: 8px; padding: 2px 10px; }
++[data-ov-skin='fleet'] .ov-row { min-height: 30px; padding: 3px 12px 3px 4px; border-radius: 10px; }
++[data-ov-skin='fleet'] .ov-row.talking { background: color-mix(in srgb, var(--ov-talk) 34%, rgb(var(--ov-bg) / max(var(--ov-bg-alpha), .7))); box-shadow: none; }
++[data-ov-skin='fleet'] .ov-row.talking .ov-name { font-weight: 700; }
++[data-ov-theme='light'][data-ov-skin='fleet'] { --ov-bg: 255 255 255; --ov-ink: #1f2329; --ov-halo: #fff; }
+diff --git a/public/overlay.js b/public/overlay.js
+index 5db1b42..02d72b1 100644
+--- a/public/overlay.js
++++ b/public/overlay.js
+@@ -20,10 +20,11 @@ const savedStyle = () => {
+ };
+ function applyStyle() {
+   const saved = desktop ? undefined : savedStyle();
+-  applyOverlayStyle(document.documentElement, Object.fromEntries(Object.entries(styleItems).map(([name, [param, valid]]) => {
++  const skin = params.get('skin') || (desktop ? undefined : localStorage.getItem('rv-skin'));
++  applyOverlayStyle(document.documentElement, { skin, ...Object.fromEntries(Object.entries(styleItems).map(([name, [param, valid]]) => {
+     const value = params.has(param) && (name === 'theme' ? params.get(param) : Number(params.get(param)));
+     return [name, [value, saved?.[name]].find(valid) ?? overlayDefaults[name]];
+-  })));
++  })) });
+ }
+ applyStyle();
+ let lastOverlay;
+@@ -45,7 +46,7 @@ function showOverlay(data) {
+ window.addEventListener('storage', event => {
+   if (event.key === 'echo-lang') render();
+   // 主页面拖动外观滑块或切换配色:同源已打开的叠加页(链接里没锁定的项)立即跟随
+-  if (event.key === 'echo-settings' && !desktop) { applyStyle(); render(); }
++  if ((event.key === 'echo-settings' || event.key === 'rv-skin') && !desktop) { applyStyle(); render(); }
+ });
+ window.addEventListener('resize', render);
+ render();
+diff --git a/public/voice.js b/public/voice.js
+index 4b6f8eb..ff999d0 100644
+--- a/public/voice.js
++++ b/public/voice.js
+@@ -907,7 +907,11 @@ export class Voice {
+       this.gateOpen = data.speaking;
+       if (!data.speaking) this.waitForSilence = false;
+     }
+-    if (this.micMuted && !this.micTesting) return;
++    if (this.micMuted && !this.micTesting) {
++      // 软闭麦时把门控判定交给界面提醒「闭着麦还在讲话」,不发送;关着声音时闭麦是必然的,不提醒
++      if (data.type === 'meter' && !this.transmissionBlocked) this.onMutedMeter?.(this.gateOpen);
++      return;
++    }
+     if (data.type === 'meter') {
+       this.micLevel = data.level;
+       this.onMeter?.(data.level);
+diff --git a/server.mjs b/server.mjs
+index 3a2bb3c..98d8d72 100644
+--- a/server.mjs
++++ b/server.mjs
+@@ -35,12 +35,13 @@ const tempEarly = new Set(['GET /api/history', 'GET /api/dms', 'GET /api/roster-
+ const maxOnline = Number(process.env.MAX_ONLINE) || (process.env.SFU_BIN ? 500 : 12);
+ // script-src / style-src 的哈希对应 index.html 中的首屏脚本与样式。
+ const htmlCsp = "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; "
+-  + "script-src 'self' 'sha256-8BW8zF4nDsmEiaMqdykE24moe8hvnrv9G+F1CJtoKYA=' 'wasm-unsafe-eval'; script-src-attr 'none'; "
++  + "script-src 'self' 'sha256-htSW7IDnuSbH+obJAOBmgEAuyWTniGZ1oiVM3dFPkG8=' 'wasm-unsafe-eval'; script-src-attr 'none'; "
+   + "style-src 'self' 'sha256-UqhLyC35Mto99SQWNcFJGZ0Bqj0399wEH1gdapWP+6Y='; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; worker-src 'self'; media-src 'self' blob:; manifest-src 'self'";
+ const assets = {
+   '/': ['index.html', 'text/html; charset=utf-8'],
+   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
+   '/mobile.css': ['mobile.css', 'text/css; charset=utf-8'],
++  '/fleet.css': ['fleet.css', 'text/css; charset=utf-8'],
+   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+   '/app/alerts.js': ['app/alerts.js', 'text/javascript; charset=utf-8'],
+   '/app/integrations.js': ['app/integrations.js', 'text/javascript; charset=utf-8'],
+diff --git a/test/fleet-ui.test.mjs b/test/fleet-ui.test.mjs
+index 6aab2c2..bf45887 100644
+--- a/test/fleet-ui.test.mjs
++++ b/test/fleet-ui.test.mjs
+@@ -32,7 +32,7 @@ test('OBS and local overlays promote commanders without mutating the original ro
+   const guild = { countMinRole: 'ma' };
+   const state = { member: fleet[0], guild };
+   const ctx = {
+-    state, canSeeCounts, compareSpeakers, members: () => fleet, roomName: () => 'Home', lang: 'en', settings: { overlay: 'all' },
++    skin: 'default', state, canSeeCounts, compareSpeakers, members: () => fleet, roomName: () => 'Home', lang: 'en', settings: { overlay: 'all' },
+     presence: new Map([['me', { room: 'home', guildId: 'one' }]]),
+     guildData: () => ({ settings: guild, roomById: new Map([['home', { id: 'home', name: 'Home' }]]) }),
+     privacyView: () => shared, lookup,
+diff --git a/test/frontend-ui.test.mjs b/test/frontend-ui.test.mjs
+index 87ec8b4..65c16d6 100644
+--- a/test/frontend-ui.test.mjs
++++ b/test/frontend-ui.test.mjs
+@@ -145,7 +145,7 @@ test('key capture rejects navigation keys, Escape cancels and regular keys work'
+ });
+ 
+ test('scale shortcuts clamp, reset and update the settings control', () => {
+-  const handlers = {}, settings = {}, control = {};
++  const handlers = {}, settings = {}, control = { setAttribute() {} };
+   const context = { held: null,
+     window: { addEventListener: (type, fn) => { handlers[type] = fn; } },
+     document: { documentElement: { style: { setProperty() {} } } }, $: () => control, settings, saveSettings() {},
+diff --git a/test/sprint3.test.mjs b/test/sprint3.test.mjs
+index a2bc2d7..80a03ae 100644
+--- a/test/sprint3.test.mjs
++++ b/test/sprint3.test.mjs
+@@ -77,7 +77,7 @@ test('hidden overlay does no work and each reopen or ready sends a minimal snaps
+   const ctx = {
+     desktop: { emit: (_, data) => sent.push(data), listen: (name, fn) => { events[name] = fn; } },
+     JSON: { stringify(data) { serializations++; return JSON.stringify(data); } },
+-    state: { member: { room: 'a' } }, lang: 'en', settings: {}, compareSpeakers: () => 0,
++    state: { member: { room: 'a' } }, lang: 'en', skin: 'default', settings: {}, compareSpeakers: () => 0,
+     members() { scans++; return [{ room: 'a', name: 'Sam', secret: true, gameIdentity: { name: 'Pilot', id: 2 } }]; },
+     roomName: () => 'Home', canSeeCounts: () => true, $: () => ({ dataset: {} }), tr: () => '',
+   };
+diff --git a/test/sse-voice-recovery-client.test.mjs b/test/sse-voice-recovery-client.test.mjs
+index 1df18f5..be5e7d2 100644
+--- a/test/sse-voice-recovery-client.test.mjs
++++ b/test/sse-voice-recovery-client.test.mjs
+@@ -442,6 +442,7 @@ for (const [entry, source] of [
+       const page = app(async (path, options) => {
+         if (path === '/api/voice/offer') return response(answer);
+         assert.equal(path, '/api/room');
++        page.run('globalThis.fleetMoved ??= () => {}');
+         const { room } = JSON.parse(options.body);
+         roomCalls.push(room);
+         return room === null ? leave.promise : response(joined);

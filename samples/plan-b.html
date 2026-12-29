@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>战队语音方案 B</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@200..900&display=swap">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fff,#15323a);--side:light-dark(#d5ebe5,#0f272e);--slab:light-dark(#12333b,#0a1c21);--slabink:#f4f1e8;
+--ink:light-dark(#12333b,#f4f1e8);--soft:light-dark(#4b6a70,#a3c0c3);--idle:light-dark(#5b787e,#8fb0b4);--line:light-dark(#c3d9d4,#2b4e57);
+--live:#ff7452;--liveink:#2b0d04;--call:#ffd45e;--callink:#2e2300;--room:light-dark(#fff,#1f454f);--desk:light-dark(#b9d6cf,#081519)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--desk);color:var(--ink);font:400 16px/1.5 "Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+button,input{font:inherit;color:inherit}button{background:none;border:0;cursor:pointer;padding:0 12px;min-height:44px;border-radius:8px}
+:focus-visible{outline:3px solid var(--live);outline-offset:2px}
+[hidden]{display:none!important}
+
+/* 样品外框 */
+#bar{display:flex;flex-wrap:wrap;gap:2px 18px;padding:4px 12px;font-size:14px;color:var(--ink);align-items:center}
+#bar div{display:flex}#bar button{min-height:40px;padding:0 10px;font-size:14px}
+#bar button[aria-pressed=true]{font-weight:800;text-decoration:underline;text-decoration-thickness:3px;text-underline-offset:6px}
+#bar span{margin-inline-start:auto}
+#desk{flex:1;min-height:0;display:grid;place-items:center;position:relative}
+#app{container-type:size;width:100%;height:100%;background:var(--bg);position:relative;overflow:hidden}
+[data-view=phone] #app{width:min(390px,100%);height:min(800px,calc(100% - 16px));border-radius:32px}
+
+/* 布局 */
+#in{height:100%;display:grid;grid-template:"side stage" 1fr "slab slab" auto/250px 1fr}
+#side{grid-area:side;background:var(--side);padding:22px 12px;overflow:auto}
+#side h1{font-size:20px;font-weight:800;margin:0 12px 16px}
+.room{display:block;width:100%;text-align:start;padding:10px 12px;margin-bottom:4px}
+.room b{display:flex;justify-content:space-between;font-weight:500}.room small{display:block;font-size:13px;color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.room[aria-current=true]{background:var(--room)}.room[aria-current=true] b{font-weight:800}
+.room:hover{background:var(--room)}
+#stage{grid-area:stage;display:flex;flex-direction:column;padding:22px 0 0;position:relative;overflow:hidden}
+#head{display:flex;align-items:center;gap:12px;padding:0 20px 0 32px}
+#head h2{font-size:20px;font-weight:800;margin:0}#head p{margin:0;color:var(--soft);flex:1}
+#head button{border:1.5px solid var(--line)}
+#pick{display:none}
+#names{flex:1;overflow:auto;list-style:none;margin:0;padding:12px 32px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:safe center;gap:clamp(2px,1.4cqh,14px) 24px}
+#names button{display:flex;align-items:baseline;gap:14px;width:100%;padding:0;min-height:44px;text-align:start;line-height:1.35}
+#names b{font-size:clamp(32px,5.2cqw,68px);font-weight:var(--w,250);color:var(--idle);transform:scale(var(--s,1));transform-origin:0 65%;white-space:nowrap;transition:transform .12s,color .15s}
+#names .on b{color:var(--ink)}#names .me.on b{color:light-dark(#c93c1b,#ff8f73)}
+#names small{font-size:14px;color:var(--soft);white-space:nowrap}#names .on small{visibility:hidden}
+#names .off b{text-decoration:line-through;text-decoration-thickness:2px}
+#names.many{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:clamp(0px,1.8cqh,20px) 12px;align-content:safe center}
+#names.many b{font-size:clamp(20px,2.1cqw,30px);font-weight:var(--w,350)}#names.many small{font-size:13px}
+#last{display:flex;gap:10px;margin:0 20px 12px;padding:0 12px;text-align:start;align-items:center;color:var(--soft)}
+#last span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#last b{color:var(--ink);font-weight:700}
+
+/* 队长喊话 */
+#call{position:absolute;inset:0;background:var(--call);color:var(--callink);display:grid;align-content:center;padding:32px;animation:drop .22s ease-out}
+#call b{font-size:clamp(56px,13cqw,170px);font-weight:900;line-height:1.1}#call p{font-size:20px;margin:0}
+@keyframes drop{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0)}}
+
+/* 底栏：开麦时整条变色 */
+#slab{grid-area:slab;background:var(--slab);color:var(--slabink);display:flex;align-items:center;gap:8px;padding:10px 20px 10px 12px;transition:background .1s}
+#talk{flex:1;text-align:start;min-height:72px;padding:0 20px;touch-action:none;user-select:none;-webkit-user-select:none}
+#talk b{display:block;font-size:26px;font-weight:700;line-height:1.3}#talk small{font-size:14px;opacity:.85}
+#slab.live{background:var(--live);color:var(--liveink)}#slab.live b{font-weight:900}
+#slab>div{display:flex;gap:4px;flex-wrap:wrap}
+#slab>div button{border:1.5px solid transparent}#slab>div button:hover{border-color:currentColor}
+#slab>div button[aria-pressed=true]{background:var(--slabink);color:#12333b;font-weight:700}
+#shout{background:var(--call);color:var(--callink);font-weight:800;margin-inline-start:12px}
+
+/* 弹出层 */
+.pop{position:absolute;background:var(--bg);color:var(--ink);z-index:3;box-shadow:0 0 0 1.5px var(--line),0 18px 50px #04161b55}
+#chat{top:0;right:0;bottom:0;width:min(340px,100%);display:flex;flex-direction:column;padding:16px 20px}
+.top{display:flex;justify-content:space-between;align-items:center}.top h3{margin:0;font-size:18px;font-weight:800}
+#msgs{flex:1;overflow:auto;padding:8px 0}#msgs p{margin:0 0 14px}#msgs b{display:block;font-size:14px}
+#chat form{display:flex;gap:8px}#draft{flex:1;height:44px;border:1.5px solid var(--soft);border-radius:8px;background:none;padding:0 12px}
+#chat form button{background:var(--ink);color:var(--bg);font-weight:700}
+#who{left:32px;bottom:20px;width:min(320px,calc(100% - 32px));border-radius:14px;padding:12px 18px 16px}
+#who label{display:flex;justify-content:space-between;margin:6px 0}#vol{width:100%;height:32px;accent-color:var(--live)}
+#quiet{border:1.5px solid var(--line);width:100%}
+
+/* 窄屏 */
+@container (max-width:680px){
+#in{grid-template:"stage" 1fr "slab" auto/1fr}#side{display:none}
+#side.open{display:block;position:absolute;inset:0;z-index:4}
+#head{padding:0 16px 0 20px}#pick{display:block}#head h2{font-size:18px}
+#names{grid-template-columns:1fr;padding:8px 20px;gap:0}#names b{font-size:clamp(30px,5.6cqh,46px)}
+#names.many{grid-template-columns:1fr 1fr}#names.many b{font-size:19px}
+#last{margin:0 8px 8px}#who{left:16px;bottom:12px}
+#slab{flex-direction:column-reverse;align-items:stretch;padding:8px 12px 16px}
+#talk{flex:none;min-height:116px;text-align:center;border-radius:20px;border:2px solid currentColor}
+#slab>div{justify-content:space-between}#slab>div button{padding:0 9px}#shout{margin:0}
+}
+@container (min-width:681px){#side .close{display:none}}
+
+/* 游戏里 */
+#game{position:absolute;inset:0;overflow:hidden}#game svg{width:100%;height:100%;display:block}
+#hud{position:absolute;left:28px;top:24px;color:#fff;text-shadow:0 1px 3px #000c,0 0 14px #0009;font-size:26px;line-height:1.45;font-weight:800}
+#hud p{margin:0}#hud .me{color:#ffb39f}
+#tip{position:absolute;left:28px;bottom:20px;right:28px;color:#fff;margin:0;max-width:34em;text-shadow:0 1px 3px #000}
+@media(max-width:600px){#bar span{display:none}#bar{gap:0 8px}#hud,#tip{left:18px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body data-view="desk">
+<div id="bar" aria-label="样品控制">
+<div data-k="view"><button data-v="desk">桌面</button><button data-v="phone">手机</button><button data-v="game">游戏里</button></div>
+<div data-k="size"><button data-v="7">7 人</button><button data-v="42">42 人</button></div>
+<div data-k="theme"><button data-v="light">白天</button><button data-v="dark">夜晚</button></div>
+<span>样品，人名和对话都是编的</span></div>
+<div id="desk">
+<div id="app"><div id="in">
+<nav id="side" aria-label="房间"><div class="top"><h1>夜航队</h1><button class="close" id="closeRooms">关闭</button></div><div id="rooms"></div></nav>
+<main id="stage"><div id="head"><h2 id="rname"></h2><p id="count"></p><button id="pick">换房间</button><button id="openChat">留言</button></div>
+<ul id="names"></ul>
+<button id="last"><b></b><span></span></button>
+<div id="call" role="status" hidden><p>全队的屏幕现在都是这样</p><b id="caller"></b></div>
+<section id="who" class="pop" hidden><div class="top"><h3 id="wname"></h3><button id="closeWho">关闭</button></div>
+<label for="vol">你听到的音量<output id="volo"></output></label><input id="vol" type="range" min="0" max="200" step="5"><button id="quiet"></button></section>
+<aside id="chat" class="pop" hidden><div class="top"><h3>留言</h3><button id="closeChat">关闭</button></div><div id="msgs"></div><form id="f"><input id="draft" aria-label="写留言" placeholder="写点什么" autocomplete="off"><button>发送</button></form></aside>
+</main>
+<footer id="slab"><button id="talk"><b></b><small></small></button>
+<div><button id="mute" aria-pressed="false">闭麦</button><button id="deaf" aria-pressed="false">不听</button><button id="rec" aria-pressed="false">录音</button><button id="shout">喊全队</button></div></footer>
+</div>
+</div>
+<div id="game" hidden><svg viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="1600" height="900" fill="#e58a5b"/><rect width="1600" height="380" fill="#c9605a"/><circle cx="1080" cy="430" r="120" fill="#ffe0a3"/><path d="M0 520 260 330 430 470 690 260 960 510 1190 390 1600 560V900H0Z" fill="#8c4457"/><path d="M0 640 300 520 620 650 900 560 1250 680 1600 590V900H0Z" fill="#54314b"/><path d="M0 780Q400 690 800 770T1600 740V900H0Z" fill="#2a1c33"/><path d="M1130 745V560h26v-50h18v50h60v-34h16v34h24v185Z" fill="#2a1c33"/><path d="M1160 600h16v22h-16zM1212 640h16v22h-16z" fill="#ffd45e"/><path d="M420 742v-62l-10-34 14-30 22 4 8 34-6 30v58Z" fill="#170e1f"/><circle cx="434" cy="604" r="15" fill="#170e1f"/><path d="m440 640 74-12v7l-72 18Z" fill="#170e1f"/></svg>
+<div id="hud" aria-live="off"></div><p id="tip">游戏里只留正在说话的人的名字，没人说话就什么都不显示。按住空格试试。</p></div>
+</div>
+<script>
+{
+const $=i=>document.getElementById(i),A=[...'阿拓 小满 老周 北岸 Kiki 山竹'.split(' ')],
+more='石头 豆包 晚风 长安 七喜 墨鱼 大鹏 Nori 青柠 阿树 南瓜 白鹭 二饼 Leo 小鹿 半夏 海盐 橘子 老K 云雀 阿布 松果 Momo 铁锅 夏至 蓝莓 十三 阿鲸 冬瓜 Yuki 荔枝 小北 板栗 江河 芝麻'.split(' '),
+R=[['大厅',['豆包','晚风']],['一队',null],['二队',['石头','长安','七喜','墨鱼']],['闲聊',['Nori','青柠','阿树']],['挂机',['白鹭']]],
+M=[['小满','我带了补给，出发前找我拿'],['老周','晚十分钟，先别等我'],['Kiki','今晚打完有人吃夜宵吗']];
+const S={view:'desk',size:'7',theme:matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light',room:1},vol={},off={},ago={};
+let P=[],els=[],talk=new Map(),live=false,muted=false,deaf=false,rec=0,who=null,callT=0,shoutOn=false;
+const still=matchMedia('(prefers-reduced-motion:reduce)');
+const people=()=>S.room===1?[...A,...(S.size==='42'?more:[]),'我']:[...R[S.room][1],'我'];
+
+function bar(){document.querySelectorAll('#bar [data-k]').forEach(d=>d.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',S[d.dataset.k]===b.dataset.v)));
+document.body.dataset.view=S.view;document.documentElement.dataset.theme=S.theme;$('app').hidden=S.view==='game';$('game').hidden=S.view!=='game'}
+function rooms(){$('rooms').innerHTML=R.map((r,i)=>{const p=i===1?[...A,...(S.size==='42'?more:[])]:r[1];const n=p.length+(i===S.room);return`<button class="room" data-i="${i}" aria-current="${i===S.room}"><b>${r[0]}<span>${n}</span></b><small>${p.slice(0,6).join('、')}</small></button>`}).join('')}
+function draw(){P=people();talk.clear();$('rname').textContent=R[S.room][0];$('count').textContent=P.length+' 人在这里';
+$('names').className=P.length>12?'many':'';
+$('names').innerHTML=P.map((n,i)=>`<li><button data-i="${i}" class="${n==='我'?'me':''}"><b>${n}</b><small></small></button></li>`).join('');
+els=[...$('names').querySelectorAll('button')];rooms();slab();$('who').hidden=true;$('side').classList.remove('open')}
+function slab(){const n=P.length-1,b=$('talk').firstChild,s=$('talk').lastChild,ph=$('app').clientWidth<681||matchMedia('(pointer:coarse)').matches;$('slab').classList.toggle('live',live);
+b.textContent=live?(shoutOn?'你在对全队喊话':'你在说话'):muted?'你闭麦了':ph?'按住说话':'按住空格说话';
+s.textContent=live?(shoutOn?'所有房间都能听到':n+' 人能听到你'):muted?'再点一次“闭麦”就能说话':deaf?'你现在听不到别人':'松开就停';
+$('mute').setAttribute('aria-pressed',muted);$('deaf').setAttribute('aria-pressed',deaf);$('rec').setAttribute('aria-pressed',!!rec);$('shout').setAttribute('aria-pressed',shoutOn)}
+function setLive(v){if(v&&muted)return;if(live===v)return;live=v;if(!v){ago['我']=performance.now();shoutOn=false}slab()}
+function msgs(){$('msgs').replaceChildren(...M.map(([a,t])=>{const p=document.createElement('p'),b=document.createElement('b');b.textContent=a;p.append(b,t);return p}));$('msgs').scrollTop=1e6;const l=M.at(-1);$('last').firstChild.textContent=l[0];$('last').lastChild.textContent=l[1]}
+
+// 编一段你来我往的对话
+let next=0;
+function turn(t){if(t<next)return;const o=P.filter(n=>n!=='我'&&!talk.has(n));if(o.length){const n=o[Math.random()*Math.min(o.length,14)|0];talk.set(n,t+1600+Math.random()*2600)}
+next=t+(Math.random()<.25?600:1700+Math.random()*1500)}
+let lastT=0;
+function tick(t){requestAnimationFrame(tick);if(t-lastT<70)return;lastT=t;turn(t);
+for(const[n,e]of talk)if(t>e){talk.delete(n);ago[n]=t}
+els.forEach((el,i)=>{const n=P[i],on=n==='我'?live:talk.has(n)&&!off[n]&&!deaf;el.classList.toggle('on',on);el.classList.toggle('off',!!off[n]||(n==='我'&&muted));
+if(on){const v=still.matches?.7:Math.min(1,Math.abs(Math.sin(t/170+i*2)*.55+Math.sin(t/61+i)*.35)+.25);el.style.setProperty('--w',Math.round(620+280*v));el.style.setProperty('--s',(1.04+.16*v).toFixed(3))}
+else{el.style.removeProperty('--w');el.style.removeProperty('--s')}
+const a=ago[n]?(t-ago[n])/1000:99,s=off[n]?'已屏蔽':a<20&&n!=='我'?(a<3?'刚说完':(a|0)+' 秒前'):'';if(el.lastChild.textContent!==s)el.lastChild.textContent=s});
+if(rec)$('rec').textContent='录音 '+new Date(t-rec).toISOString().slice(14,19);
+if(S.view==='game'){const h=[...talk.keys()].filter(n=>!off[n]).map(n=>`<p>${n}</p>`).join('')+(live?'<p class="me">我</p>':'');if($('hud').innerHTML!==h)$('hud').innerHTML=h}}
+
+$('bar').onclick=e=>{const b=e.target.closest('button');if(!b)return;const k=b.parentNode.dataset.k;S[k]=b.dataset.v;if(k==='size')S.room=1;bar();k==='size'?draw():slab()};
+$('rooms').onclick=e=>{const b=e.target.closest('button');if(b){S.room=+b.dataset.i;draw()}};
+$('pick').onclick=()=>$('side').classList.add('open');$('closeRooms').onclick=()=>$('side').classList.remove('open');
+$('openChat').onclick=$('last').onclick=()=>{$('chat').hidden=false;msgs();$('draft').focus()};$('closeChat').onclick=()=>$('chat').hidden=true;
+$('f').onsubmit=e=>{e.preventDefault();const v=$('draft').value.trim();if(v){M.push(['我',v]);$('draft').value='';msgs()}};
+function card(){$('wname').textContent=who;$('vol').value=vol[who]??100;$('volo').textContent=$('vol').value+'%';$('quiet').textContent=off[who]?'取消屏蔽':'屏蔽这个人'}
+$('names').onclick=e=>{const b=e.target.closest('button');if(!b||P[b.dataset.i]==='我')return;who=P[b.dataset.i];card();$('who').hidden=false};
+$('vol').oninput=()=>{vol[who]=+$('vol').value;$('volo').textContent=vol[who]+'%'};$('quiet').onclick=()=>{off[who]=!off[who];card()};$('closeWho').onclick=()=>$('who').hidden=true;
+$('mute').onclick=()=>{muted=!muted;if(muted)live=false;slab()};$('deaf').onclick=()=>{deaf=!deaf;slab()};
+$('rec').onclick=()=>{rec=rec?0:performance.now();if(!rec)$('rec').textContent='录音';slab()};
+$('shout').onclick=()=>{clearTimeout(callT);$('caller').textContent='我';$('call').hidden=false;muted=false;live=shoutOn=true;slab();callT=setTimeout(()=>{$('call').hidden=true;setLive(false)},2600)};
+$('talk').onpointerdown=e=>{$('talk').setPointerCapture(e.pointerId);setLive(true)};$('talk').onpointerup=$('talk').onpointercancel=()=>setLive(false);$('talk').oncontextmenu=e=>e.preventDefault();
+const mine=e=>e.code==='Space'&&!e.target.closest?.('input,button:not(#talk)');
+addEventListener('keydown',e=>{if(mine(e)){e.preventDefault();setLive(true)}if(e.key==='Escape'){$('chat').hidden=$('who').hidden=true;$('side').classList.remove('open')}});
+addEventListener('keyup',e=>{if(e.code==='Space'&&live&&!shoutOn){e.preventDefault();setLive(false)}});addEventListener('blur',()=>setLive(false));
+const start=d=>{if(d?.S)Object.assign(S,d.S);bar();draw();msgs();if(d?.d){$('draft').value=d.d;$('chat').hidden=false}new ResizeObserver(slab).observe($('app'));requestAnimationFrame(tick)};
+start();
+}
+</script></body></html>
