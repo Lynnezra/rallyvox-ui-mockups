@@ -1058,7 +1058,7 @@ index 4e29889..3f08a8a 100644
  
  // 说话方式(行的类名):本频道说话为空(绿),开着优先发言(服务端只在仍管理该频道时保留 priority)为 shouting(橙);
 diff --git a/public/overlay.css b/public/overlay.css
-index d3ee9b6..558ac7f 100644
+index d3ee9b6..086e2bf 100644
 --- a/public/overlay.css
 +++ b/public/overlay.css
 @@ -41,3 +41,11 @@ body.pip { background: #1a1c1f; }
@@ -1068,9 +1068,9 @@ index d3ee9b6..558ac7f 100644
 +
 +/* 新版界面的小窗(跟随主界面「界面风格」;OBS 链接可带 &skin=fleet):素底,说话的人整行变绿;底色与文字不透明度沿用现有设置 */
 +:root[data-ov-skin='fleet'] { --ov-bg: 33 36 41; --ov-ink: #eeeff2; --ov-halo: #000; }
-+[data-ov-skin='fleet'] .ov-room { background: rgb(var(--ov-bg) / .9); color: var(--ov-ink); border-radius: 8px; padding: 2px 10px; }
++[data-ov-skin='fleet'] .ov-room { background: rgb(var(--ov-bg) / var(--ov-bg-alpha)); color: var(--ov-ink); border-radius: 8px; padding: 2px 10px; text-shadow: var(--ov-outline); }
 +[data-ov-skin='fleet'] .ov-row { min-height: 30px; padding: 3px 12px 3px 4px; border-radius: 10px; }
-+[data-ov-skin='fleet'] .ov-row.talking { background: color-mix(in srgb, var(--ov-talk) 34%, rgb(var(--ov-bg) / max(var(--ov-bg-alpha), .7))); box-shadow: none; }
++[data-ov-skin='fleet'] .ov-row.talking { background: color-mix(in srgb, color-mix(in srgb, var(--ov-talk) 34%, rgb(var(--ov-bg))) calc(var(--ov-bg-alpha) * 100%), transparent); box-shadow: inset 0 0 0 1.5px var(--ov-talk); }
 +[data-ov-skin='fleet'] .ov-row.talking .ov-name { font-weight: 700; }
 +[data-ov-theme='light'][data-ov-skin='fleet'] { --ov-bg: 255 255 255; --ov-ink: #1f2329; --ov-halo: #fff; }
 diff --git a/public/overlay.js b/public/overlay.js
